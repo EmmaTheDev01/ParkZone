@@ -75,6 +75,28 @@ export async function fetchRealRoadRoute(
   start: LatLng,
   end: LatLng
 ): Promise<RoadRouteResult> {
+  const validStart =
+    start &&
+    Number.isFinite(start.latitude) &&
+    Number.isFinite(start.longitude) &&
+    Math.abs(start.latitude) <= 90 &&
+    Math.abs(start.longitude) <= 180;
+  const validEnd =
+    end &&
+    Number.isFinite(end.latitude) &&
+    Number.isFinite(end.longitude) &&
+    Math.abs(end.latitude) <= 90 &&
+    Math.abs(end.longitude) <= 180;
+
+  if (!validStart || !validEnd) {
+    return {
+      coordinates: [],
+      distanceKm: 0,
+      durationMinutes: 0,
+      isRealRoad: false,
+    };
+  }
+
   const directDistance = haversineKm(
     start.latitude,
     start.longitude,
@@ -132,10 +154,22 @@ export async function fetchRealRoadRoute(
         const route = data.routes[0];
         const rawCoords: [number, number][] = route.geometry.coordinates;
 
-        const roadCoords: LatLng[] = rawCoords.map(([lon, lat]) => ({
-          latitude: lat,
-          longitude: lon,
-        }));
+        const roadCoords: LatLng[] = rawCoords
+          .map(([lon, lat]) => ({
+            latitude: Number(lat),
+            longitude: Number(lon),
+          }))
+          .filter(
+            (c) =>
+              Number.isFinite(c.latitude) &&
+              Number.isFinite(c.longitude) &&
+              Math.abs(c.latitude) <= 90 &&
+              Math.abs(c.longitude) <= 180
+          );
+
+        if (roadCoords.length < 2) {
+          return fallbackResult;
+        }
 
         const result: RoadRouteResult = {
           coordinates: roadCoords,

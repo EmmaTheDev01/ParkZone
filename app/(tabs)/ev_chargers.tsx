@@ -16,7 +16,17 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import MapView, { Marker, Polyline } from "react-native-maps";
+import MapView, { Polyline } from "react-native-maps";
+import {
+  AndroidSafeMarker,
+  isValidMapCoordinate,
+  sanitizePolylineCoords,
+} from "../../components/AndroidSafeMarker";
+import {
+  FreeOsmMap,
+  FreeOsmMapHandle,
+  FreeOsmMarkerItem,
+} from "../../components/FreeOsmMap";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import { useRouter } from "expo-router";
@@ -218,7 +228,8 @@ const EVChargers = () => {
   const [is3DView, setIs3DView] = useState(false);
   const [inspectedSpace, setInspectedSpace] = useState<ParkingSpace | null>(null);
 
-  const mapRef = useRef<MapView>(null);
+  const mapRef = useRef<MapView | FreeOsmMapHandle | null>(null);
+  const [isMapReady, setIsMapReady] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -440,6 +451,7 @@ const EVChargers = () => {
 
   const handleFocusRoute = (station: StationItem) => {
     setSelectedStation(station);
+    if (!isMapReady || !isValidMapCoordinate(station)) return;
     mapRef.current?.animateToRegion(
       {
         latitude: (userCoords.latitude + station.latitude) / 2,
@@ -454,6 +466,7 @@ const EVChargers = () => {
   const handleSelectLocation = (station: StationItem) => {
     setSelectedStation(station);
     setSheetStation(station);
+    if (!isMapReady || !isValidMapCoordinate(station)) return;
     mapRef.current?.animateToRegion(
       {
         latitude: station.latitude,
@@ -469,15 +482,70 @@ const EVChargers = () => {
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       {/* Edge-to-Edge Map: Full Screen with rate bubbles, route polyline, and user radar */}
       <View style={StyleSheet.absoluteFillObject}>
+        {Platform.OS === "android" ? (() => {
+          const mapMarkers: FreeOsmMarkerItem[] = filteredStations
+            .filter((st) => isValidMapCoordinate({ latitude: st.latitude, longitude: st.longitude }))
+            .map((st) => ({
+              id: st.id,
+              latitude: Number(st.latitude),
+              longitude: Number(st.longitude),
+              kind: "ev_pin",
+              isSelected: selectedStation?.id === st.id,
+            }));
+
+          const validRouteCoords = selectedStation ? sanitizePolylineCoords(activeRouteCoords) : [];
+          const distLabel = selectedStation && validRouteCoords.length >= 2
+            ? `${(activeRouteDistanceKm || haversineKm(
+                userCoords.latitude,
+                userCoords.longitude,
+                selectedStation.latitude,
+                selectedStation.longitude
+              )).toFixed(1)} km${activeRouteDurationMin > 0 ? ` • ${activeRouteDurationMin}m` : ""}`
+            : "";
+
+          return (
+            <FreeOsmMap
+              ref={mapRef as React.RefObject<FreeOsmMapHandle>}
+              initialRegion={DEFAULT_REGION}
+              isDark={theme.isDark}
+              userCoordinate={userCoords}
+              markers={mapMarkers}
+              routeCoords={validRouteCoords}
+              routeColor={theme.evGreen}
+              routeMidpointLabel={distLabel}
+              showOriginDest={Boolean(selectedStation && validRouteCoords.length >= 2)}
+              destCoordinate={
+                selectedStation
+                  ? { latitude: selectedStation.latitude, longitude: selectedStation.longitude }
+                  : null
+              }
+              onMapReady={() => setIsMapReady(true)}
+              onMarkerPress={(id) => {
+                const st = filteredStations.find((s) => s.id === id);
+                if (st) handleSelectLocation(st);
+              }}
+            />
+          );
+        })() : (
         <MapView
-          ref={mapRef}
+          ref={mapRef as React.RefObject<MapView>}
           style={StyleSheet.absoluteFillObject}
           initialRegion={DEFAULT_REGION}
           showsUserLocation={false}
+          showsMyLocationButton={false}
+          toolbarEnabled={false}
+          moveOnMarkerPress={false}
+          loadingEnabled={true}
+          loadingBackgroundColor={theme.background}
+          onMapReady={() => setIsMapReady(true)}
           customMapStyle={theme.isDark ? MAP_STYLE_DARK : MAP_STYLE_LIGHT}
         >
           {/* User Location Radar Marker in App Colors */}
-          <Marker coordinate={userCoords} anchor={{ x: 0.5, y: 0.5 }}>
+          <AndroidSafeMarker
+            coordinate={userCoords}
+            anchor={{ x: 0.5, y: 0.5 }}
+            trackKey={`user-${theme.isDark}`}
+          >
             <View
               style={[
                 styles.radarOuterCircle,
@@ -505,154 +573,174 @@ const EVChargers = () => {
                 />
               </View>
             </View>
-          </Marker>
+          </AndroidSafeMarker>
 
           {/* Real Road Route to Selected Station (Actual Streets & Turns) */}
-          {selectedStation && activeRouteCoords.length > 0 && (
-            <>
-              {/* Outer shadow/glow stroke */}
-              <Polyline
-                coordinates={activeRouteCoords}
-                strokeColor={theme.isDark ? "rgba(16, 185, 129, 0.28)" : "rgba(16, 185, 129, 0.2)"}
-                strokeWidth={7}
-                lineCap="round"
-                lineJoin="round"
-              />
-              {/* Inner road route stroke in EV Emerald Green */}
-              <Polyline
-                coordinates={activeRouteCoords}
-                strokeColor={theme.evGreen}
-                strokeWidth={4.2}
-                lineCap="round"
-                lineJoin="round"
-              />
-
-              {/* Distance & Driving Duration Badge at Road Midpoint */}
-              <Marker
-                coordinate={
-                  activeRouteCoords[Math.floor(activeRouteCoords.length / 2)] || {
-                    latitude: (userCoords.latitude + selectedStation.latitude) / 2,
-                    longitude: (userCoords.longitude + selectedStation.longitude) / 2,
-                  }
-                }
-                anchor={{ x: 0.5, y: 0.5 }}
-              >
-                <View
-                  style={{
-                    backgroundColor: theme.isDark ? "#18181B" : "#09090B",
-                    borderColor: theme.border,
-                    borderWidth: 1,
-                    paddingHorizontal: 8,
-                    paddingVertical: 3,
-                    borderRadius: 10,
-                    shadowColor: "#000",
-                    shadowOffset: { width: 0, height: 2 },
-                    shadowOpacity: 0.25,
-                    shadowRadius: 4,
-                    elevation: 5,
-                  }}
-                >
-                  <Text style={{ fontSize: 11, fontWeight: "700", color: "#FFFFFF" }}>
-                    {(activeRouteDistanceKm || haversineKm(
-                      userCoords.latitude,
-                      userCoords.longitude,
-                      selectedStation.latitude,
-                      selectedStation.longitude
-                    )).toFixed(1)}{" "}
-                    km
-                    {activeRouteDurationMin > 0 ? ` • ${activeRouteDurationMin}m` : ""}
-                  </Text>
-                </View>
-              </Marker>
-
-              {/* Start / Origin Marker (black circle with inner white dot) */}
-              <Marker coordinate={userCoords} anchor={{ x: 0.5, y: 0.5 }}>
-                <View style={styles.originMarkerBadge}>
-                  <View style={[styles.originMarkerOuter, { backgroundColor: theme.isDark ? "#FFFFFF" : "#09090B" }]}>
-                    <View style={[styles.originMarkerInner, { backgroundColor: theme.isDark ? "#09090B" : "#FFFFFF" }]} />
-                  </View>
-                </View>
-              </Marker>
-
-              {/* Destination Marker (circular halo with green EV navigation chevron badge) */}
-              <Marker
-                coordinate={{
-                  latitude: selectedStation.latitude,
-                  longitude: selectedStation.longitude,
-                }}
-                anchor={{ x: 0.5, y: 0.5 }}
-              >
-                <View style={styles.destMarkerHaloWrap}>
-                  <View
-                    style={[
-                      styles.destMarkerHaloCircle,
-                      {
-                        backgroundColor: "rgba(16, 185, 129, 0.22)",
-                      },
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.destMarkerInnerCircle,
-                        { backgroundColor: theme.evGreen },
-                      ]}
-                    >
-                      <Ionicons
-                        name="navigate"
-                        size={14}
-                        color="#FFFFFF"
-                      />
-                    </View>
-                  </View>
-                </View>
-              </Marker>
-            </>
-          )}
-
-          {/* EV Station Badges (Black & Green EV pump/bolt icon & anchor dot beneath) */}
-          {filteredStations.map((st) => {
-            const isSelected = selectedStation?.id === st.id;
+          {selectedStation && (() => {
+            const validRouteCoords = sanitizePolylineCoords(activeRouteCoords);
+            if (validRouteCoords.length < 2) return null;
+            const midpointCoord =
+              validRouteCoords[Math.floor(validRouteCoords.length / 2)] || {
+                latitude: (userCoords.latitude + selectedStation.latitude) / 2,
+                longitude: (userCoords.longitude + selectedStation.longitude) / 2,
+              };
+            const distText = `${(activeRouteDistanceKm || haversineKm(
+              userCoords.latitude,
+              userCoords.longitude,
+              selectedStation.latitude,
+              selectedStation.longitude
+            )).toFixed(1)} km${activeRouteDurationMin > 0 ? ` • ${activeRouteDurationMin}m` : ""}`;
 
             return (
-              <Marker
-                key={st.id}
-                coordinate={{ latitude: st.latitude, longitude: st.longitude }}
-                onPress={() => handleSelectLocation(st)}
-                anchor={{ x: 0.5, y: 0.9 }}
-              >
-                <View style={styles.evPinWrapper}>
+              <>
+                {/* Outer shadow/glow stroke */}
+                <Polyline
+                  coordinates={validRouteCoords}
+                  strokeColor={theme.isDark ? "rgba(16, 185, 129, 0.28)" : "rgba(16, 185, 129, 0.2)"}
+                  strokeWidth={7}
+                  lineCap="round"
+                  lineJoin="round"
+                  zIndex={1}
+                />
+                {/* Inner road route stroke in EV Emerald Green */}
+                <Polyline
+                  coordinates={validRouteCoords}
+                  strokeColor={theme.evGreen}
+                  strokeWidth={4.2}
+                  lineCap="round"
+                  lineJoin="round"
+                  zIndex={2}
+                />
+
+                {/* Distance & Driving Duration Badge at Road Midpoint */}
+                <AndroidSafeMarker
+                  coordinate={midpointCoord}
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  trackKey={`ev-dist-${distText}-${theme.isDark}`}
+                >
                   <View
-                    style={[
-                      styles.evPinBadge,
-                      {
-                        backgroundColor: isSelected
-                          ? (theme.isDark ? "#FFFFFF" : "#09090B")
-                          : (theme.isDark ? "#18181B" : "#F4F4F5"),
-                        borderColor: isSelected ? theme.border : theme.borderStrong,
-                      },
-                    ]}
+                    style={{
+                      backgroundColor: theme.isDark ? "#18181B" : "#09090B",
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: 10,
+                      shadowColor: "#000",
+                      shadowOffset: { width: 0, height: 2 },
+                      shadowOpacity: 0.25,
+                      shadowRadius: 4,
+                      elevation: 5,
+                    }}
                   >
-                    <MaterialCommunityIcons
-                      name="ev-station"
-                      size={17}
-                      color={isSelected ? (theme.isDark ? "#09090B" : "#FFFFFF") : theme.evGreen}
+                    <Text
+                      style={{ fontSize: 11, fontWeight: "700", color: "#FFFFFF" }}
+                      allowFontScaling={false}
+                      numberOfLines={1}
+                    >
+                      {distText}
+                    </Text>
+                  </View>
+                </AndroidSafeMarker>
+
+                {/* Start / Origin Marker (black circle with inner white dot) */}
+                <AndroidSafeMarker
+                  coordinate={userCoords}
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  trackKey={`origin-${theme.isDark}`}
+                >
+                  <View style={styles.originMarkerBadge}>
+                    <View style={[styles.originMarkerOuter, { backgroundColor: theme.isDark ? "#FFFFFF" : "#09090B" }]}>
+                      <View style={[styles.originMarkerInner, { backgroundColor: theme.isDark ? "#09090B" : "#FFFFFF" }]} />
+                    </View>
+                  </View>
+                </AndroidSafeMarker>
+
+                {/* Destination Marker (circular halo with green EV navigation chevron badge) */}
+                <AndroidSafeMarker
+                  coordinate={{
+                    latitude: selectedStation.latitude,
+                    longitude: selectedStation.longitude,
+                  }}
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  trackKey={`dest-${selectedStation.id}`}
+                >
+                  <View style={styles.destMarkerHaloWrap}>
+                    <View
+                      style={[
+                        styles.destMarkerHaloCircle,
+                        {
+                          backgroundColor: "rgba(16, 185, 129, 0.22)",
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.destMarkerInnerCircle,
+                          { backgroundColor: theme.evGreen },
+                        ]}
+                      >
+                        <Ionicons
+                          name="navigate"
+                          size={14}
+                          color="#FFFFFF"
+                        />
+                      </View>
+                    </View>
+                  </View>
+                </AndroidSafeMarker>
+              </>
+            );
+          })()}
+
+          {/* EV Station Badges (Black & Green EV pump/bolt icon & anchor dot beneath) */}
+          {filteredStations
+            .filter((st) => isValidMapCoordinate({ latitude: st.latitude, longitude: st.longitude }))
+            .map((st) => {
+              const isSelected = selectedStation?.id === st.id;
+
+              return (
+                <AndroidSafeMarker
+                  key={st.id}
+                  coordinate={{ latitude: st.latitude, longitude: st.longitude }}
+                  onPress={() => handleSelectLocation(st)}
+                  anchor={{ x: 0.5, y: 0.9 }}
+                  trackKey={`st-${st.id}-${isSelected}-${theme.isDark}`}
+                >
+                  <View style={styles.evPinWrapper}>
+                    <View
+                      style={[
+                        styles.evPinBadge,
+                        {
+                          backgroundColor: isSelected
+                            ? (theme.isDark ? "#FFFFFF" : "#09090B")
+                            : (theme.isDark ? "#18181B" : "#F4F4F5"),
+                          borderColor: isSelected ? theme.border : theme.borderStrong,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="ev-station"
+                        size={17}
+                        color={isSelected ? (theme.isDark ? "#09090B" : "#FFFFFF") : theme.evGreen}
+                      />
+                    </View>
+                    <View
+                      style={[
+                        styles.evPinStemDot,
+                        {
+                          backgroundColor: isSelected
+                            ? theme.evGreen
+                            : "#09090B",
+                        },
+                      ]}
                     />
                   </View>
-                  <View
-                    style={[
-                      styles.evPinStemDot,
-                      {
-                        backgroundColor: isSelected
-                          ? theme.evGreen
-                          : "#09090B",
-                      },
-                    ]}
-                  />
-                </View>
-              </Marker>
-            );
-          })}
+                </AndroidSafeMarker>
+              );
+            })}
         </MapView>
+        )}
       </View>
 
       {/* Top Floating Bar: Back Button on left, Search Pill with Pin & Target on right */}
@@ -2670,6 +2758,7 @@ const styles = StyleSheet.create({
     left: 18,
     right: 18,
     zIndex: 30,
+    elevation: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
@@ -2714,6 +2803,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 30,
+    elevation: 10,
   },
   nearbySectionTitle: {
     fontSize: 21,

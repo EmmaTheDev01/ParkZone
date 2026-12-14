@@ -16,6 +16,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.anonymous.parkZone",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSSupportsLiveActivities": true,
         "NSSupportsLiveActivitiesFrequentUpdates": true
       }
@@ -42,6 +43,12 @@
         }
       ],
       "./plugins/withLiveActivities"
-    ]
+    ],
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "45c0aea7-1a0c-41a7-ade7-9efdd7c2c202"
+      }
+    }
   }
 }
