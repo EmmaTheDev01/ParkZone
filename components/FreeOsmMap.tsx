@@ -95,6 +95,12 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    if (typeof L === "undefined") {
+      document.write('<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />');
+      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"><\\/script>');
+    }
+  </script>
   <style>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body, #map {
@@ -230,6 +236,9 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
 <body>
   <div id="map"></div>
   <script>
+    if (typeof L === "undefined") {
+      document.getElementById("map").innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#71717A;font-size:13px;">Map tiles unavailable offline</div>';
+    } else {
     var map = L.map("map", {
       zoomControl: false,
       attributionControl: true
@@ -404,6 +413,7 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
     if (window.ReactNativeWebView) {
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: "mapReady" }));
     }
+    }
   </script>
 </body>
 </html>`;
@@ -486,11 +496,11 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
           javaScriptEnabled={true}
           domStorageEnabled={true}
           mixedContentMode="always"
-          androidLayerType="hardware"
           setSupportMultipleWindows={false}
           overScrollMode="never"
           bounces={false}
           scrollEnabled={false}
+          onRenderProcessGone={() => setWebReady(false)}
           onMessage={handleMessage}
         />
       </View>
