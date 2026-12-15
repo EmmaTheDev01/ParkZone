@@ -18,17 +18,19 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Stop, Rect } from "react-native-svg";
-import MapView, { Polyline } from "react-native-maps";
-import {
-  AndroidSafeMarker,
-  isValidMapCoordinate,
-  sanitizePolylineCoords,
-} from "../../components/AndroidSafeMarker";
 import {
   FreeOsmMap,
   FreeOsmMapHandle,
   FreeOsmMarkerItem,
+  isValidMapCoordinate,
+  sanitizePolylineCoords,
 } from "../../components/FreeOsmMap";
+import { MAP_STYLE_LIGHT, MAP_STYLE_DARK } from "../../constants/mapStyles";
+
+const RNMaps = Platform.OS === "ios" ? require("react-native-maps") : null;
+const IosMapView = RNMaps?.default;
+const IosMarker = RNMaps?.Marker;
+const IosPolyline = RNMaps?.Polyline;
 import { Ionicons, Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, useNavigation, useLocalSearchParams } from "expo-router";
 import { useFocusEffect } from "@react-navigation/native";
@@ -129,7 +131,6 @@ const getSteppedRoute = (start: { latitude: number; longitude: number }, end: { 
   ];
 };
 
-import { MAP_STYLE_LIGHT, MAP_STYLE_DARK } from "../../constants/mapStyles";
 import { fetchRealRoadRoute, LatLng } from "../services/roadRouting";
 
 const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
@@ -291,7 +292,7 @@ const ReviewItemAvatar = ({
 export default function Home() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const mapRef = useRef<MapView | FreeOsmMapHandle | null>(null);
+  const mapRef = useRef<any>(null);
   const { vehicle: driverVehicle } = useDriverVehicle();
 
   // Real-time GPS Location & Voice State
@@ -5335,7 +5336,7 @@ export default function Home() {
           <View style={[styles.screenWrapper, { backgroundColor: theme.background }]}>
             {/* Edge-to-Edge Map: Full Screen with rate bubbles, route polyline, and user radar */}
             <View style={StyleSheet.absoluteFillObject}>
-              {showMapView && Platform.OS === "android" ? (() => {
+              {showMapView && Platform.OS !== "ios" ? (() => {
                 const mapMarkers: FreeOsmMarkerItem[] = [];
                 const mapMarkerTargetById = new Map<string, ParkingLocation>();
 
@@ -5437,7 +5438,7 @@ export default function Home() {
 
                 return (
                   <FreeOsmMap
-                    ref={mapRef as React.RefObject<FreeOsmMapHandle>}
+                    ref={mapRef}
                     initialRegion={KIGALI_REGION}
                     isDark={theme.isDark}
                     userCoordinate={userCoordinates}
@@ -5452,56 +5453,50 @@ export default function Home() {
                     }}
                   />
                 );
-              })() : showMapView ? (
-                <MapView
-                  ref={mapRef as React.RefObject<MapView>}
+              })() : showMapView && IosMapView ? (
+                <IosMapView
+                  ref={mapRef}
                   style={StyleSheet.absoluteFillObject}
                   initialRegion={KIGALI_REGION}
                   showsUserLocation={false}
                   showsMyLocationButton={false}
                   toolbarEnabled={false}
                   moveOnMarkerPress={false}
-                  loadingEnabled={true}
-                  loadingBackgroundColor={theme.background}
                   onMapReady={() => setIsMapReady(true)}
                   customMapStyle={theme.isDark ? MAP_STYLE_DARK : MAP_STYLE_LIGHT}
                 >
-                  {/* User Location Radar Marker */}
-                  <AndroidSafeMarker
-                    coordinate={userCoordinates}
-                    anchor={{ x: 0.5, y: 0.5 }}
-                    trackKey={`user-${theme.isDark}`}
-                  >
-                    <View
-                      style={[
-                        styles.radarOuterCircle,
-                        {
-                          backgroundColor: theme.isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(9, 9, 11, 0.10)",
-                        },
-                      ]}
-                    >
+                  {isValidMapCoordinate(userCoordinates) && (
+                    <IosMarker coordinate={userCoordinates} anchor={{ x: 0.5, y: 0.5 }}>
                       <View
                         style={[
-                          styles.radarInnerCircle,
+                          styles.radarOuterCircle,
                           {
-                            backgroundColor: theme.isDark ? "rgba(255, 255, 255, 0.3)" : "rgba(9, 9, 11, 0.22)",
+                            backgroundColor: theme.isDark ? "rgba(255, 255, 255, 0.15)" : "rgba(9, 9, 11, 0.10)",
                           },
                         ]}
                       >
                         <View
                           style={[
-                            styles.userDotCenter,
+                            styles.radarInnerCircle,
                             {
-                              backgroundColor: theme.isDark ? "#FFFFFF" : "#09090B",
-                              borderColor: theme.surface,
+                              backgroundColor: theme.isDark ? "rgba(255, 255, 255, 0.3)" : "rgba(9, 9, 11, 0.22)",
                             },
                           ]}
-                        />
+                        >
+                          <View
+                            style={[
+                              styles.userDotCenter,
+                              {
+                                backgroundColor: theme.isDark ? "#FFFFFF" : "#09090B",
+                                borderColor: theme.surface,
+                              },
+                            ]}
+                          />
+                        </View>
                       </View>
-                    </View>
-                  </AndroidSafeMarker>
+                    </IosMarker>
+                  )}
 
-                  {/* Real Road Route to Selected Location (Actual Street Turns & Roundabouts) */}
                   {selectedMapLocation && (() => {
                     const validRouteCoords = sanitizePolylineCoords(activeRouteCoords);
                     if (validRouteCoords.length < 2) return null;
@@ -5519,30 +5514,21 @@ export default function Home() {
 
                     return (
                       <>
-                        {/* Shadow / outline path for contrast against map terrain */}
-                        <Polyline
+                        <IosPolyline
                           coordinates={validRouteCoords}
                           strokeColor={theme.isDark ? "rgba(255, 255, 255, 0.22)" : "rgba(0, 0, 0, 0.16)"}
                           strokeWidth={6.5}
                           lineCap="round"
                           lineJoin="round"
-                          zIndex={1}
                         />
-                        {/* Primary road route line following actual curves */}
-                        <Polyline
+                        <IosPolyline
                           coordinates={validRouteCoords}
                           strokeColor={theme.isDark ? "#FFFFFF" : "#09090B"}
                           strokeWidth={3.8}
                           lineCap="round"
                           lineJoin="round"
-                          zIndex={2}
                         />
-                        {/* Distance Badge Placed on Actual Road Midpoint */}
-                        <AndroidSafeMarker
-                          coordinate={midpointCoord}
-                          anchor={{ x: 0.5, y: 0.5 }}
-                          trackKey={`dist-${distText}-${theme.isDark}`}
-                        >
+                        <IosMarker coordinate={midpointCoord} anchor={{ x: 0.5, y: 0.5 }}>
                           <View
                             style={[
                               styles.distanceBadgePill,
@@ -5553,33 +5539,21 @@ export default function Home() {
                               },
                             ]}
                           >
-                            <Text style={styles.distanceBadgeText} allowFontScaling={false} numberOfLines={1}>
-                              {distText}
-                            </Text>
+                            <Text style={styles.distanceBadgeText}>{distText}</Text>
                           </View>
-                        </AndroidSafeMarker>
+                        </IosMarker>
                       </>
                     );
                   })()}
 
-                  {/* Rate Bubble Markers for Parking Places in System (Filtered by vehicle eligibility and area) */}
                   {((isVehicleElectric && (mapCategory === "car" || mapCategory === "all")) ||
                     (!isVehicleElectric && (mapCategory === "all" || mapCategory === "car" || mapCategory === "truck" || mapCategory === "bike" || mapCategory === "bus"))) &&
                     eligibleLocations
                       .filter((loc) => {
-                        if (!isValidMapCoordinate({ latitude: loc.latitude, longitude: loc.longitude })) {
-                          return false;
-                        }
-                        if (mapAreaFilter !== "All Areas" && loc.zone_code && loc.zone_code !== mapAreaFilter) {
-                          return false;
-                        }
-                        // In Parking Only mode or for standard vehicles, strictly exclude electric stations
-                        if (isVehicleElectric && mapCategory === "car" && loc.is_electric_station) {
-                          return false;
-                        }
-                        if (!isVehicleElectric && loc.is_electric_station) {
-                          return false;
-                        }
+                        if (!isValidMapCoordinate({ latitude: loc.latitude, longitude: loc.longitude })) return false;
+                        if (mapAreaFilter !== "All Areas" && loc.zone_code && loc.zone_code !== mapAreaFilter) return false;
+                        if (isVehicleElectric && mapCategory === "car" && loc.is_electric_station) return false;
+                        if (!isVehicleElectric && loc.is_electric_station) return false;
                         if (!mapSearch) return true;
                         return (
                           loc.name.toLowerCase().includes(mapSearch.toLowerCase()) ||
@@ -5588,14 +5562,12 @@ export default function Home() {
                       })
                       .map((loc) => {
                         const isSelected = selectedMapLocation?.id === loc.id;
-                        const spotsLabel = `${loc.available_spots ?? 0} Parking Spots`;
                         return (
-                          <AndroidSafeMarker
+                          <IosMarker
                             key={loc.id}
                             coordinate={{ latitude: Number(loc.latitude), longitude: Number(loc.longitude) }}
                             onPress={() => setSelectedMapLocation(loc)}
                             anchor={{ x: 0.5, y: 1.0 }}
-                            trackKey={`${loc.id}-${isSelected}-${theme.isDark}-${spotsLabel}`}
                           >
                             <View style={styles.markerContainer}>
                               <View
@@ -5618,8 +5590,6 @@ export default function Home() {
                                   color={isSelected ? theme.pillActiveText : theme.text}
                                 />
                                 <Text
-                                  allowFontScaling={false}
-                                  numberOfLines={1}
                                   style={[
                                     styles.rateBubbleText,
                                     {
@@ -5628,7 +5598,7 @@ export default function Home() {
                                     },
                                   ]}
                                 >
-                                  {spotsLabel}
+                                  {loc.available_spots ?? 0} Parking Spots
                                 </Text>
                               </View>
                               <View
@@ -5641,17 +5611,14 @@ export default function Home() {
                                 ]}
                               />
                             </View>
-                          </AndroidSafeMarker>
+                          </IosMarker>
                         );
                       })}
 
-                  {/* Rate Bubble Markers for EV Stations: Shown in 'ev' mode or for electric vehicles */}
                   {(mapCategory === "ev" || (isVehicleElectric && mapCategory === "all")) &&
                     evStations
                       .filter((ev) => {
-                        if (!isValidMapCoordinate({ latitude: ev.latitude, longitude: ev.longitude })) {
-                          return false;
-                        }
+                        if (!isValidMapCoordinate({ latitude: ev.latitude, longitude: ev.longitude })) return false;
                         if (!mapSearch) return true;
                         return (
                           (ev.name || "").toLowerCase().includes(mapSearch.toLowerCase()) ||
@@ -5683,15 +5650,13 @@ export default function Home() {
                           is_active: true,
                           status: "active",
                         };
-                        const evLabel = `${availableChargersCount} Charging Spots`;
 
                         return (
-                          <AndroidSafeMarker
+                          <IosMarker
                             key={`ev-${ev.id}`}
                             coordinate={{ latitude: ev.latitude, longitude: ev.longitude }}
                             onPress={() => setSelectedMapLocation(evAsLoc)}
                             anchor={{ x: 0.5, y: 1.0 }}
-                            trackKey={`ev-${ev.id}-${isSelected}-${theme.isDark}-${evLabel}`}
                           >
                             <View style={styles.markerContainer}>
                               <View
@@ -5714,8 +5679,6 @@ export default function Home() {
                                   color={isSelected ? theme.pillActiveText : theme.text}
                                 />
                                 <Text
-                                  allowFontScaling={false}
-                                  numberOfLines={1}
                                   style={[
                                     styles.rateBubbleText,
                                     {
@@ -5724,7 +5687,7 @@ export default function Home() {
                                     },
                                   ]}
                                 >
-                                  {evLabel}
+                                  {availableChargersCount} Charging Spots
                                 </Text>
                               </View>
                               <View
@@ -5737,10 +5700,10 @@ export default function Home() {
                                 ]}
                               />
                             </View>
-                          </AndroidSafeMarker>
+                          </IosMarker>
                         );
                       })}
-                </MapView>
+                </IosMapView>
               ) : null}
             </View>
 

@@ -8,7 +8,36 @@ import React, {
 } from "react";
 import { StyleSheet, View } from "react-native";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
-import { isValidMapCoordinate, LatLngPoint, sanitizePolylineCoords } from "./AndroidSafeMarker";
+
+export interface LatLngPoint {
+  latitude: number;
+  longitude: number;
+}
+
+export function isValidMapCoordinate(
+  coord?: { latitude?: unknown; longitude?: unknown } | null
+): coord is LatLngPoint {
+  if (!coord) return false;
+  const lat = Number(coord.latitude);
+  const lng = Number(coord.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return false;
+  if (lat === 0 && lng === 0) return false;
+  return true;
+}
+
+export function sanitizePolylineCoords(
+  coords?: Array<{ latitude?: unknown; longitude?: unknown }> | null
+): LatLngPoint[] {
+  if (!Array.isArray(coords)) return [];
+  const valid: LatLngPoint[] = [];
+  for (const c of coords) {
+    if (isValidMapCoordinate(c)) {
+      valid.push({ latitude: Number(c.latitude), longitude: Number(c.longitude) });
+    }
+  }
+  return valid;
+}
 
 export interface FreeOsmMarkerItem {
   id: string;
