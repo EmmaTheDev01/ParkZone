@@ -18,6 +18,7 @@ import { Stack, router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "../../hooks/useTheme";
+import { useDriverVehicle } from "../../hooks/useDriverVehicle";
 import { SkeletonBox } from "../../components/SkeletonLoader";
 import { supabase } from "../lib/supabase";
 import {
@@ -492,6 +493,8 @@ const SETTINGS_REGISTRY: Record<string, SettingConfig> = {
 export default function Setting() {
   const { setting } = useLocalSearchParams<{ setting: string }>();
   const theme = useTheme();
+  const { vehicle: activeDriverVehicle } = useDriverVehicle();
+  const isEv = activeDriverVehicle.vehicleType === "ev";
 
   const item = SETTINGS_REGISTRY[setting || ""] ?? SETTINGS_REGISTRY.about;
 
@@ -824,7 +827,7 @@ export default function Setting() {
     }
 
     if (setting === "diagnostics") {
-      return [
+      const diagItems = [
         {
           title: "Cloud Database Connection",
           desc: diagnosticsStats.connected
@@ -837,12 +840,15 @@ export default function Setting() {
           desc: `${diagnosticsStats.locationsCount} active hubs · ${diagnosticsStats.spacesCount} tracked bays in database`,
           badge: `${diagnosticsStats.spacesCount} BAYS`,
         },
-        {
+      ];
+      if (isEv) {
+        diagItems.push({
           title: "EV Charging OCPP Telemetry Nodes",
           desc: `${diagnosticsStats.chargersCount} charging connectors registered in database`,
           badge: `${diagnosticsStats.chargersCount} EVSE`,
-        },
-      ];
+        });
+      }
+      return diagItems;
     }
 
     if (setting === "appearance") {
@@ -1301,7 +1307,9 @@ export default function Setting() {
             <Text style={[styles.sectionHeading, { color: theme.textSecondary }]}>
               PREFERENCES & CONTROLS
             </Text>
-            {item.toggles.map((tog) => {
+            {item.toggles
+              .filter((tog) => isEv || tog.key !== "ev_done")
+              .map((tog) => {
               const isEnabled = toggles[tog.key] ?? tog.defaultVal;
               return (
                 <View

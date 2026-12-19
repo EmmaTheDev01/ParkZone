@@ -3,6 +3,7 @@ import { Platform, View, Text, TouchableOpacity } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../hooks/useTheme";
+import { useDriverVehicle } from "../../hooks/useDriverVehicle";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
 
 function FloatingCompactTabBar({
@@ -12,6 +13,8 @@ function FloatingCompactTabBar({
 }: BottomTabBarProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const { vehicle } = useDriverVehicle();
+  const isEv = vehicle.vehicleType === "ev";
 
   const currentRoute = state.routes[state.index];
   const currentOptions = descriptors[currentRoute.key]?.options;
@@ -24,9 +27,10 @@ function FloatingCompactTabBar({
     return null;
   }
 
-  // Filter only visible navigation tabs (exclude routes with href: null)
+  // Filter only visible navigation tabs (exclude routes with href: null and hide EV Map for non-EV vehicles)
   const visibleRoutes = state.routes.filter((route) => {
     const opts = descriptors[route.key]?.options as any;
+    if (route.name === "ev_chargers" && !isEv) return false;
     return (
       opts?.href !== null && opts?.tabBarItemStyle?.display !== "none"
     );
@@ -52,9 +56,10 @@ function FloatingCompactTabBar({
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          width: 278,
-          height: 56,
-          borderRadius: 28,
+          width: 316,
+          maxWidth: "90%",
+          height: 64,
+          borderRadius: 32,
           backgroundColor: theme.isDark
             ? "rgba(18, 18, 22, 0.96)"
             : "rgba(255, 255, 255, 0.98)",
@@ -62,7 +67,7 @@ function FloatingCompactTabBar({
           borderColor: theme.isDark
             ? "rgba(255, 255, 255, 0.14)"
             : "rgba(0, 0, 0, 0.08)",
-          paddingHorizontal: 8,
+          paddingHorizontal: 10,
           shadowColor: "#000000",
           shadowOffset: { width: 0, height: 8 },
           shadowOpacity: theme.isDark ? 0.45 : 0.12,
@@ -105,9 +110,9 @@ function FloatingCompactTabBar({
                 onLongPress={onLongPress}
                 activeOpacity={0.8}
                 style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 20,
+                  width: 46,
+                  height: 46,
+                  borderRadius: 23,
                   backgroundColor: theme.isDark ? "#FFFFFF" : "#09090B",
                   alignItems: "center",
                   justifyContent: "center",
@@ -123,7 +128,7 @@ function FloatingCompactTabBar({
               >
                 <Ionicons
                   name="scan-outline"
-                  size={18}
+                  size={21}
                   color={theme.isDark ? "#09090B" : "#FFFFFF"}
                 />
               </TouchableOpacity>
@@ -161,13 +166,13 @@ function FloatingCompactTabBar({
                 paddingVertical: 2,
               }}
             >
-              <Ionicons name={iconName} size={19} color={color} />
+              <Ionicons name={iconName} size={22} color={color} />
               <Text
                 style={{
-                  fontSize: 9,
+                  fontSize: 10.5,
                   fontWeight: isFocused ? "600" : "400",
                   color,
-                  marginTop: 1,
+                  marginTop: 2,
                   letterSpacing: -0.2,
                 }}
               >

@@ -70,9 +70,11 @@ export interface PredictionInput {
   topography: "flat" | "rolling_hills" | "mountainous";
   drivingMode: "eco" | "normal" | "sport";
   climateLoad: "off" | "mild" | "heavy";
-  ambientTempC: number;
+  ambientTempC: number | null;
   batteryCapacityKwh: number;
   currentSocPct: number;
+  vehicleModel?: string;
+  destinationName?: string;
 }
 
 export interface PredictionResult {
@@ -423,12 +425,14 @@ export function calculatePowerPrediction(params: PredictionInput): PredictionRes
     auxiliaryLossWhPerKm = 34;
   }
 
-  // Ambient temperature factor
+  // Ambient temperature factor (only applied when live temperature is known)
   let tempFactor = 1.0;
-  if (ambientTempC < 15) {
-    tempFactor = 1.12;
-  } else if (ambientTempC > 32) {
-    tempFactor = 1.08;
+  if (typeof ambientTempC === "number" && Number.isFinite(ambientTempC)) {
+    if (ambientTempC < 15) {
+      tempFactor = 1.12;
+    } else if (ambientTempC > 32) {
+      tempFactor = 1.08;
+    }
   }
 
   // Combined power per distance (Wh/km)
@@ -475,15 +479,22 @@ export function calculatePowerPrediction(params: PredictionInput): PredictionRes
 
   // AI-generated route optimization insights
   const aiInsights: string[] = [];
+  const vehicleLabel = params.vehicleModel ? params.vehicleModel : "your EV";
+  const destLabel = params.destinationName ? ` to ${params.destinationName}` : "";
 
+  if (capacity <= 0) {
+    aiInsights.push(
+      "Set your EV battery capacity (kWh) in Vehicle Customizer to unlock arrival SoC and range buffer calculations."
+    );
+  }
   if (averageSpeedKmH > 75) {
     aiInsights.push(
-      "Maintaining highway speed at 70 km/h will save 16% in aerodynamic drag."
+      `Lowering cruising speed from ${averageSpeedKmH} km/h to 70 km/h reduces aerodynamic drag by ~16%.`
     );
   }
   if (topography === "rolling_hills" && drivingMode !== "eco") {
     aiInsights.push(
-      "Switching to Eco mode recovers higher kinetic energy along downhill gradients."
+      "Switching to Eco mode recovers higher regenerative braking energy along downhill gradients."
     );
   }
   if (climateLoad === "heavy") {
@@ -491,14 +502,16 @@ export function calculatePowerPrediction(params: PredictionInput): PredictionRes
       "Pre-conditioning the cabin before departure preserves up to 8 km of driving range."
     );
   }
-  if (isReachableWithoutStop) {
-    aiInsights.push(
-      `Direct route verified: arrival anticipated with ${estimatedSocAtArrivalPct}% battery margin (${bufferMarginKm} km buffer).`
-    );
-  } else {
-    aiInsights.push(
-      `Route exceeds battery buffer: plan a ${recommendedChargingMinutes}-minute top-up at an active fast charger.`
-    );
+  if (capacity > 0) {
+    if (isReachableWithoutStop) {
+      aiInsights.push(
+        `Direct route${destLabel} verified for ${vehicleLabel}: estimated arrival at ${estimatedSocAtArrivalPct}% SoC (${bufferMarginKm} km buffer).`
+      );
+    } else {
+      aiInsights.push(
+        `Trip${destLabel} exceeds ${vehicleLabel}'s safe buffer: plan a ${recommendedChargingMinutes}-minute fast charge stop.`
+      );
+    }
   }
 
   return {

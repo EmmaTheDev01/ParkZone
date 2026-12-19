@@ -5,7 +5,7 @@ import { applyAmountDeduction } from "./mobilePayment";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { broadcastVehicleChange, mapDbRowToSpecs, reloadDriverVehicle } from "../../hooks/useDriverVehicle";
 
-export type VehicleType = "gasoline" | "ev" | "handicap";
+export type VehicleType = "gasoline" | "diesel" | "hybrid" | "ev" | "handicap";
 export type TopologyType = "oblique" | "perpendicular" | "parallel" | "wide";
 
 export interface RegisteredVehicle {
@@ -438,6 +438,7 @@ export async function registerVehicle(payload: {
 
     const shouldBeDefault = payload.isDefault ?? true;
 
+    const isEvRegistration = payload.vehicleType === "ev";
     // Build compatible payload for live database schema
     const insertPayload: Record<string, any> = {
         user_id: payload.userId,
@@ -449,6 +450,9 @@ export async function registerVehicle(payload: {
         make_model: payload.makeModel?.trim() || `${brand} ${model}`.trim(),
         brand,
         model,
+        plug_type: isEvRegistration ? "CCS2 Combo" : "None",
+        battery_capacity_kwh: isEvRegistration ? 75 : 0,
+        battery_level_percent: isEvRegistration ? 100 : 0,
         handicap_permit_number: payload.handicapPermitNumber || null,
         is_default: shouldBeDefault,
     };
@@ -460,35 +464,50 @@ export async function registerVehicle(payload: {
         .select()
         .single();
 
-    // 2. If is_default column is missing or schema throws, retry without is_default
+    // 2. If is_default column is missing or CHECK constraint rejects diesel/hybrid, retry cleanly
     if (error) {
-        const payloadWithoutDefault = { ...insertPayload };
-        delete payloadWithoutDefault.is_default;
-        const retry1 = await supabase
+        const safeDbType =
+            payload.vehicleType === "ev" || payload.vehicleType === "handicap"
+                ? payload.vehicleType
+                : "gasoline";
+        const payloadFallback = { ...insertPayload, vehicle_type: safeDbType };
+        const retryCheck = await supabase
             .from("vehicles")
-            .upsert(payloadWithoutDefault, { onConflict: "user_id,plate_number" })
+            .upsert(payloadFallback, { onConflict: "user_id,plate_number" })
             .select()
             .single();
-        if (!retry1.error) {
-            data = retry1.data;
+        if (!retryCheck.error) {
+            data = retryCheck.data;
             error = null;
         } else {
-            // Core fallback
-            const coreInsert = {
-                user_id: payload.userId,
-                plate_number: rawPlate,
-                plate_hash: plateHash,
-                masked_plate: maskedPlate,
-                vehicle_type: payload.vehicleType,
-                color: payload.color || "Black",
-            };
-            const retry2 = await supabase
+            const payloadWithoutDefault: Record<string, any> = { ...payloadFallback };
+            delete payloadWithoutDefault.is_default;
+            const retry1 = await supabase
                 .from("vehicles")
-                .upsert(coreInsert, { onConflict: "user_id,plate_number" })
+                .upsert(payloadWithoutDefault, { onConflict: "user_id,plate_number" })
                 .select()
                 .single();
-            data = retry2.data;
-            error = retry2.error;
+            if (!retry1.error) {
+                data = retry1.data;
+                error = null;
+            } else {
+                // Core fallback
+                const coreInsert = {
+                    user_id: payload.userId,
+                    plate_number: rawPlate,
+                    plate_hash: plateHash,
+                    masked_plate: maskedPlate,
+                    vehicle_type: safeDbType,
+                    color: payload.color || "Black",
+                };
+                const retry2 = await supabase
+                    .from("vehicles")
+                    .upsert(coreInsert, { onConflict: "user_id,plate_number" })
+                    .select()
+                    .single();
+                data = retry2.data;
+                error = retry2.error;
+            }
         }
     }
 

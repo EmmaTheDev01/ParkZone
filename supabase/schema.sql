@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS public.vehicles (
     plate_number TEXT NOT NULL,
     plate_hash VARCHAR(64) NOT NULL UNIQUE,
     masked_plate VARCHAR(16) NOT NULL,
-    vehicle_type VARCHAR(20) NOT NULL DEFAULT 'gasoline' CHECK (vehicle_type IN ('gasoline', 'ev', 'handicap')),
+    vehicle_type VARCHAR(20) NOT NULL DEFAULT 'gasoline' CHECK (vehicle_type IN ('gasoline', 'diesel', 'hybrid', 'ev', 'handicap')),
     brand TEXT,
     model TEXT,
     make_model TEXT,

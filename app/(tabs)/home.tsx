@@ -26,6 +26,7 @@ import {
   sanitizePolylineCoords,
 } from "../../components/FreeOsmMap";
 import { MAP_STYLE_LIGHT, MAP_STYLE_DARK } from "../../constants/mapStyles";
+import { getGeminiParkingRecommendation } from "../services/geminiAiService";
 
 const RNMaps = Platform.OS === "ios" ? require("react-native-maps") : null;
 const IosMapView = RNMaps?.default;
@@ -466,20 +467,17 @@ export default function Home() {
   // Registered Vehicles
   const [selectedVehicle, setSelectedVehicle] = useState<RegisteredVehicle | null>(null);
 
-  // Vehicle eligibility determinations
+  // Vehicle eligibility determinations (strictly respect explicit vehicle_type)
   const isVehicleElectric =
-    selectedVehicle?.vehicle_type === "ev" ||
-    driverVehicle?.vehicleType === "ev" ||
-    (selectedVehicle as any)?.fuel_type === "electric" ||
-    Boolean(selectedVehicle?.brand && /\b(tesla|byd|rivian|lucid|polestar)\b/i.test(selectedVehicle.brand)) ||
-    Boolean(selectedVehicle?.make_model && /\b(tesla|byd|rivian|lucid|polestar|ioniq|leaf|taycan)\b/i.test(selectedVehicle.make_model)) ||
-    Boolean(driverVehicle?.makeModel && /\b(tesla|byd|rivian|lucid|polestar|ioniq|leaf|taycan)\b/i.test(driverVehicle.makeModel)) ||
-    Boolean(driverVehicle?.batteryCapacityKwh && driverVehicle.batteryCapacityKwh > 0);
+    driverVehicle?.plateNumber
+      ? driverVehicle.vehicleType === "ev"
+      : selectedVehicle?.vehicle_type === "ev";
 
   const isVehicleHandicap =
-    selectedVehicle?.vehicle_type === "handicap" ||
-    driverVehicle?.parkingPermitType === "Handicap Concession" ||
-    Boolean(selectedVehicle?.handicap_permit_number && selectedVehicle.handicap_permit_number.trim().length > 0);
+    driverVehicle?.plateNumber
+      ? driverVehicle.parkingPermitType === "Handicap Concession"
+      : selectedVehicle?.vehicle_type === "handicap" ||
+        Boolean(selectedVehicle?.handicap_permit_number && selectedVehicle.handicap_permit_number.trim().length > 0);
 
   // Details View in-lot search query
   const [detailsSearchQuery, setDetailsSearchQuery] = useState("");
@@ -498,6 +496,8 @@ export default function Home() {
   // AI Mode State & Multi-Second AI Thinking & Scan Animation
   const [isAiMode, setIsAiMode] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
+  const [geminiRecommendedId, setGeminiRecommendedId] = useState<string | null>(null);
+  const [geminiRationale, setGeminiRationale] = useState<string | null>(null);
   const [isAiScanning, setIsAiScanning] = useState(false);
   const aiScanAnim = useRef(new Animated.Value(0)).current;
   const aiOverlayOpacity = useRef(new Animated.Value(0)).current;
@@ -558,6 +558,8 @@ export default function Home() {
       setIsAiMode(false);
       setIsAiThinking(false);
       setIsAiScanning(false);
+      setGeminiRecommendedId(null);
+      setGeminiRationale(null);
       return;
     }
 
@@ -567,6 +569,30 @@ export default function Home() {
     aiScanAnim.setValue(0);
     aiOverlayOpacity.setValue(1);
     VoiceGuidance.speak("AI Mode engaged. Analyzing vehicle specifications and real-time bay telemetry.", "high");
+
+    // Query Gemini AI in parallel with the scan animation
+    const eligibleLots = locations.filter((loc) => isVehicleElectric || !isEvParkingArea(loc));
+    const vehicleModelLabel =
+      driverVehicle?.makeModel ||
+      (selectedVehicle ? `${selectedVehicle.brand || ""} ${selectedVehicle.model || ""}`.trim() : "Vehicle");
+    getGeminiParkingRecommendation(
+      eligibleLots,
+      {
+        isElectric: isVehicleElectric,
+        makeModel: vehicleModelLabel,
+        plateNumber: driverVehicle?.plateNumber || selectedVehicle?.plate_number || "",
+        hasHandicapPermit: isVehicleHandicap,
+      },
+      {
+        maxRate: previousAverageRate,
+        requireFastCharger: isVehicleElectric,
+      }
+    )
+      .then((res) => {
+        setGeminiRecommendedId(res.recommendedLocationId);
+        setGeminiRationale(res.rationale);
+      })
+      .catch(() => {});
 
     // Dynamic 3-second thinking & holographic scan wave
     Animated.parallel([
@@ -597,9 +623,21 @@ export default function Home() {
     });
   };
 
+  const isEvParkingArea = useCallback((loc: ParkingLocation): boolean => {
+    return Boolean(
+      loc.is_electric_station ||
+        /\b(ev|electric|charg(er|ing))\b/i.test(`${loc.name || ""} ${loc.zone_code || ""}`)
+    );
+  }, []);
+
   // Functional Zone & Search Filtering + AI Recommendation Sorting
   const displayedParkingLocations: ParkingLocation[] = React.useMemo(() => {
     const filtered = locations.filter((loc) => {
+      // Never show EV charging areas when active vehicle is non-EV
+      if (!isVehicleElectric && isEvParkingArea(loc)) {
+        return false;
+      }
+
       // Zone Filter Check
       if (activeZoneFilter !== "All zones") {
         const zoneLower = activeZoneFilter.toLowerCase();
@@ -609,7 +647,7 @@ export default function Home() {
 
         const matchesZone =
           locZoneLower === zoneLower ||
-          (zoneLower === "zone a" && (loc.is_electric_station || locZoneLower.includes("a"))) ||
+          (zoneLower === "zone a" && (isEvParkingArea(loc) || locZoneLower.includes("a"))) ||
           (zoneLower === "zone b" && locZoneLower.includes("b")) ||
           (zoneLower === "zone c" && locZoneLower.includes("c")) ||
           (zoneLower === "zone d" && locZoneLower.includes("d")) ||
@@ -635,8 +673,20 @@ export default function Home() {
 
     if (!isAiMode) return filtered;
 
-    // AI Mode Active: Score and sort based on vehicle specifications, previous parking amount & cheap AI balances
+    // AI Mode Active:
+    // - EV vehicle: show ALL eligible charging & parking areas, strictly starting with EV charging stations first.
+    // - Non-EV vehicle: EV areas are already excluded above; prioritize Gemini pick and optimal standard lots.
     return [...filtered].sort((a, b) => {
+      if (isVehicleElectric) {
+        const aEv = isEvParkingArea(a) ? 1 : 0;
+        const bEv = isEvParkingArea(b) ? 1 : 0;
+        if (aEv !== bEv) return bEv - aEv;
+      }
+
+      if (geminiRecommendedId) {
+        if (a.id === geminiRecommendedId) return -1;
+        if (b.id === geminiRecommendedId) return 1;
+      }
       const rateA = a.hourly_rate || 300;
       const rateB = b.hourly_rate || 300;
 
@@ -659,20 +709,20 @@ export default function Home() {
 
       // Vehicle specifications match
       if (isVehicleElectric) {
-        if (a.is_electric_station) scoreA += 60;
-        if (b.is_electric_station) scoreB += 60;
+        if (isEvParkingArea(a)) scoreA += 60;
+        if (isEvParkingArea(b)) scoreB += 60;
       } else if (isVehicleHandicap) {
         if (a.is_handicap_facility) scoreA += 60;
         if (b.is_handicap_facility) scoreB += 60;
       } else {
         // Standard gasoline / sedan / SUV: penalize restricted bays
-        if (a.is_electric_station || a.is_handicap_facility) scoreA -= 70;
-        if (b.is_electric_station || b.is_handicap_facility) scoreB -= 70;
+        if (a.is_handicap_facility) scoreA -= 70;
+        if (b.is_handicap_facility) scoreB -= 70;
       }
 
       return scoreB - scoreA;
     });
-  }, [locations, activeZoneFilter, searchQuery, isAiMode, isVehicleElectric, isVehicleHandicap, previousAverageRate]);
+  }, [locations, activeZoneFilter, searchQuery, isAiMode, isVehicleElectric, isVehicleHandicap, previousAverageRate, geminiRecommendedId, isEvParkingArea]);
 
   // Functional Search Filtering for Recent Parkings:
   const filteredRecentParkings: ParkingHistoryRecord[] = React.useMemo(() => {
@@ -929,7 +979,7 @@ export default function Home() {
     if (mapRef.current && isMapReady) {
       const allCoords = [
         ...locations
-          .filter((l) => isVehicleElectric || !l.is_electric_station)
+          .filter((l) => isVehicleElectric || !isEvParkingArea(l))
           .map((l) => ({ latitude: Number(l.latitude), longitude: Number(l.longitude) })),
         ...(isVehicleElectric
           ? evStations.map((e) => ({ latitude: e.latitude, longitude: e.longitude }))
@@ -2911,7 +2961,9 @@ export default function Home() {
                   </View>
 
                   <View style={styles.aiVehicleSpecItem}>
-                    <Text style={styles.aiVehicleSpecLabel}>BATTERY / POWER</Text>
+                    <Text style={styles.aiVehicleSpecLabel}>
+                      {isVehicleElectric ? "BATTERY / POWER" : "POWERTRAIN"}
+                    </Text>
                     <Text style={styles.aiVehicleSpecValue}>
                       {isVehicleElectric
                         ? `${driverVehicle?.batteryLevelPercent ?? 0}% (${driverVehicle?.estimatedRangeKm ?? 0} km)`
@@ -2926,7 +2978,9 @@ export default function Home() {
                 <View style={styles.aiRecommendationCallout}>
                   <Ionicons name="checkmark-circle" size={15} color="#09090B" />
                   <Text style={styles.aiRecommendationCalloutText}>
-                    {isVehicleElectric
+                    {geminiRationale
+                      ? geminiRationale
+                      : isVehicleElectric
                       ? `Tuned for ${driverVehicle?.makeModel || "your EV"}: EV Charging billed separately at 9,000 RWF (<30m) or 10,000 RWF (≥30m / full charge) • 0 RWF parking fee.`
                       : `Tuned for ${driverVehicle?.makeModel || selectedVehicle?.model || "your vehicle"}: Filtering optimal standard bays sorted by real-time vacancy and rate.`}
                   </Text>
@@ -3436,7 +3490,8 @@ export default function Home() {
               </ScrollView>
             )}
 
-            {/* DEDICATED EV CHARGING STATIONS SECTION (Rounded Card & Fitted Content) */}
+            {/* DEDICATED EV CHARGING STATIONS SECTION (Only shown for Electric Vehicles) */}
+            {isVehicleElectric && (
             <View
               style={[
                 styles.evGatewayCard,
@@ -3451,105 +3506,91 @@ export default function Home() {
                 <View style={styles.evGatewayTextCol}>
                   <View style={styles.evHeaderRow}>
                     <Text style={[styles.evGatewayTitle, { color: theme.text }]} numberOfLines={1}>
-                      {isVehicleElectric ? "EV Mode: All Parkings Available" : "EV Charging Stations"}
+                      EV Mode: All Parkings Available
                     </Text>
                     <View style={[styles.evPillBadge, { backgroundColor: theme.surfaceMuted, borderWidth: 1, borderColor: theme.border }]}>
-                      <Text style={[styles.evPillBadgeText, { color: theme.textSecondary }]}>{isVehicleElectric ? "All Access" : "EV Only"}</Text>
+                      <Text style={[styles.evPillBadgeText, { color: theme.textSecondary }]}>All Access</Text>
                     </View>
                   </View>
                   <Text style={[styles.evGatewaySubtitle, { color: theme.textSecondary }]} numberOfLines={2}>
-                    {isVehicleElectric
-                      ? "Your vehicle is electric! All standard bays and fast EV charging stations are available."
-                      : "Non-electric vehicle mode. Standard bays are displayed; EV stations are reserved for charging."}
+                    Your vehicle is electric! All standard bays and fast EV charging stations are available.
                   </Text>
                 </View>
               </View>
 
-              {isVehicleElectric ? (
-                <View style={{ gap: 8, marginTop: 12 }}>
-                  {/* Primary Full-Width CTA */}
+              <View style={{ gap: 8, marginTop: 12 }}>
+                {/* Primary Full-Width CTA */}
+                <TouchableOpacity
+                  style={[
+                    styles.evGatewayActionBtn,
+                    {
+                      backgroundColor: theme.evGreen,
+                      marginTop: 0,
+                      paddingVertical: 12,
+                      paddingHorizontal: 16,
+                    },
+                  ]}
+                  onPress={() => router.push("/(tabs)/ev_chargers")}
+                  activeOpacity={0.85}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Ionicons name="flash" size={15} color={theme.evGreenText} />
+                    <Text style={[styles.evGatewayActionText, { color: theme.evGreenText, fontSize: 13, fontWeight: "700" }]}>
+                      Explore Fast Chargers
+                    </Text>
+                  </View>
+                  <Ionicons name="arrow-forward" size={15} color={theme.evGreenText} />
+                </TouchableOpacity>
+
+                {/* Secondary In-Vehicle & Intelligence Tools */}
+                <View style={{ flexDirection: "row", gap: 8 }}>
                   <TouchableOpacity
                     style={[
                       styles.evGatewayActionBtn,
                       {
-                        backgroundColor: theme.evGreen,
+                        flex: 1,
+                        backgroundColor: theme.surface,
+                        borderWidth: 1,
+                        borderColor: theme.border,
                         marginTop: 0,
-                        paddingVertical: 12,
-                        paddingHorizontal: 16,
+                        paddingVertical: 11,
+                        paddingHorizontal: 12,
                       },
                     ]}
-                    onPress={() => router.push("/(tabs)/ev_chargers")}
+                    onPress={() => router.push("/ai_prediction")}
                     activeOpacity={0.85}
                   >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <Ionicons name="flash" size={15} color={theme.evGreenText} />
-                      <Text style={[styles.evGatewayActionText, { color: theme.evGreenText, fontSize: 13, fontWeight: "700" }]}>
-                        Explore 150 kW Fast Chargers
-                      </Text>
-                    </View>
-                    <Ionicons name="arrow-forward" size={15} color={theme.evGreenText} />
+                    <Ionicons name="sparkles" size={14} color={theme.evGreen} />
+                    <Text style={[styles.evGatewayActionText, { color: theme.text, fontSize: 12, fontWeight: "600" }]} numberOfLines={1}>
+                      AI Range Forecast
+                    </Text>
                   </TouchableOpacity>
 
-                  {/* Secondary In-Vehicle & Intelligence Tools */}
-                  <View style={{ flexDirection: "row", gap: 8 }}>
-                    <TouchableOpacity
-                      style={[
-                        styles.evGatewayActionBtn,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.surface,
-                          borderWidth: 1,
-                          borderColor: theme.border,
-                          marginTop: 0,
-                          paddingVertical: 11,
-                          paddingHorizontal: 12,
-                        },
-                      ]}
-                      onPress={() => router.push("/ai_prediction")}
-                      activeOpacity={0.85}
-                    >
-                      <Ionicons name="sparkles" size={14} color={theme.evGreen} />
-                      <Text style={[styles.evGatewayActionText, { color: theme.text, fontSize: 12, fontWeight: "600" }]} numberOfLines={1}>
-                        AI Range Forecast
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[
-                        styles.evGatewayActionBtn,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.surface,
-                          borderWidth: 1,
-                          borderColor: theme.border,
-                          marginTop: 0,
-                          paddingVertical: 11,
-                          paddingHorizontal: 12,
-                        },
-                      ]}
-                      onPress={() => router.push("/android_auto")}
-                      activeOpacity={0.85}
-                    >
-                      <MaterialCommunityIcons name="alpha-a-circle-outline" size={16} color={theme.text} />
-                      <Text style={[styles.evGatewayActionText, { color: theme.text, fontSize: 12, fontWeight: "600" }]} numberOfLines={1}>
-                        Android Auto HUD
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                  <TouchableOpacity
+                    style={[
+                      styles.evGatewayActionBtn,
+                      {
+                        flex: 1,
+                        backgroundColor: theme.surface,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        marginTop: 0,
+                        paddingVertical: 11,
+                        paddingHorizontal: 12,
+                      },
+                    ]}
+                    onPress={() => router.push("/android_auto")}
+                    activeOpacity={0.85}
+                  >
+                    <MaterialCommunityIcons name="alpha-a-circle-outline" size={16} color={theme.text} />
+                    <Text style={[styles.evGatewayActionText, { color: theme.text, fontSize: 12, fontWeight: "600" }]} numberOfLines={1}>
+                      Android Auto HUD
+                    </Text>
+                  </TouchableOpacity>
                 </View>
-              ) : (
-                <TouchableOpacity
-                  style={[styles.evGatewayActionBtn, { backgroundColor: theme.evGreen, marginTop: 12, paddingVertical: 12 }]}
-                  onPress={() => router.push("/(tabs)/ev_chargers")}
-                  activeOpacity={0.85}
-                >
-                  <Text style={[styles.evGatewayActionText, { color: theme.evGreenText, fontSize: 13, fontWeight: "700" }]}>
-                    View EV Stations Directory
-                  </Text>
-                  <Ionicons name="arrow-forward" size={14} color={theme.evGreenText} />
-                </TouchableOpacity>
-              )}
+              </View>
             </View>
+            )}
 
             {/* RECENT PARKING SECTION (Matches middle screen in user screenshot) */}
             <View style={styles.recentSectionHeader}>

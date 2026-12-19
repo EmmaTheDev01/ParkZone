@@ -7,29 +7,71 @@ import {
   ScrollView,
   StatusBar,
   Dimensions,
+  ActivityIndicator,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
+import * as Location from "expo-location";
 import { useTheme } from "../hooks/useTheme";
+import { useDriverVehicle } from "../hooks/useDriverVehicle";
+import { supabase } from "./lib/supabase";
 import {
   CarTelemetry,
   subscribeCarTelemetry,
   calculatePowerPrediction,
   sendPredictionToCar,
   PredictionInput,
+  PredictionResult,
 } from "./services/carTelemetry";
+import {
+  getGeminiPowerPrediction,
+  isGeminiConfigured,
+} from "./services/geminiAiService";
 
 const { width } = Dimensions.get("window");
+
+interface LiveDestination {
+  id: string;
+  name: string;
+  distanceKm: number;
+  isElectricStation: boolean;
+}
+
+function haversineDistanceKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const toRad = (v: number) => (v * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.max(1, Math.round(R * c));
+}
 
 export default function AiPredictionScreen() {
   const router = useRouter();
   const theme = useTheme();
+  const { vehicle, isLoaded: vehicleLoaded } = useDriverVehicle();
+  const isEv = vehicle.vehicleType === "ev";
 
   const [telemetry, setTelemetry] = useState<CarTelemetry | null>(null);
+  const [liveDestinations, setLiveDestinations] = useState<LiveDestination[]>([]);
+  const [loadingLiveData, setLoadingLiveData] = useState<boolean>(true);
+  const [selectedDestId, setSelectedDestId] = useState<string | null>(null);
+  const [liveAmbientTempC, setLiveAmbientTempC] = useState<number | null>(null);
 
   // Prediction Parameters
-  const [targetDistanceKm, setTargetDistanceKm] = useState<number>(45);
+  const [targetDistanceKm, setTargetDistanceKm] = useState<number>(10);
   const [averageSpeedKmH, setAverageSpeedKmH] = useState<number>(60);
   const [topography, setTopography] = useState<"flat" | "rolling_hills" | "mountainous">(
     "rolling_hills"
@@ -46,32 +88,182 @@ export default function AiPredictionScreen() {
     return () => unsub();
   }, []);
 
-  const activeSoc = customSoc !== null ? customSoc : (telemetry?.batterySoc || 0);
-  const batteryCapacity = telemetry?.batteryCapacityKwh || 0;
+  // Load live GPS, live weather temperature, and real database destinations
+  useEffect(() => {
+    if (!isEv) {
+      setLoadingLiveData(false);
+      return;
+    }
 
-  // Memoized AI Prediction Computation
-  const prediction = useMemo(() => {
-    const input: PredictionInput = {
+    let cancelled = false;
+    (async () => {
+      setLoadingLiveData(true);
+      try {
+        let userLat: number | null = null;
+        let userLng: number | null = null;
+
+        try {
+          const { status } = await Location.requestForegroundPermissionsAsync();
+          if (status === "granted") {
+            const pos = await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.Balanced,
+            });
+            userLat = pos.coords.latitude;
+            userLng = pos.coords.longitude;
+          }
+        } catch {
+          // GPS unavailable; continue with DB destinations
+        }
+
+        // Fetch live ambient temperature from Open-Meteo (free, no API key)
+        if (userLat !== null && userLng !== null) {
+          try {
+            const weatherRes = await fetch(
+              `https://api.open-meteo.com/v1/forecast?latitude=${userLat}&longitude=${userLng}&current=temperature_2m`
+            );
+            if (weatherRes.ok) {
+              const wJson = await weatherRes.json();
+              const temp = Number(wJson?.current?.temperature_2m);
+              if (!cancelled && Number.isFinite(temp)) {
+                setLiveAmbientTempC(Math.round(temp));
+              }
+            }
+          } catch {
+            // ignore weather fetch failure
+          }
+        }
+
+        // Fetch real destinations from Supabase parking_locations
+        const { data: locs } = await supabase
+          .from("parking_locations")
+          .select("id, name, latitude, longitude, is_electric_station")
+          .limit(20);
+
+        if (!cancelled && Array.isArray(locs) && locs.length > 0) {
+          const computed: LiveDestination[] = locs
+            .filter(
+              (l: any) =>
+                l?.id &&
+                l?.name &&
+                Number.isFinite(Number(l.latitude)) &&
+                Number.isFinite(Number(l.longitude))
+            )
+            .map((l: any) => {
+              const dist =
+                userLat !== null && userLng !== null
+                  ? haversineDistanceKm(
+                      userLat,
+                      userLng,
+                      Number(l.latitude),
+                      Number(l.longitude)
+                    )
+                  : 5;
+              return {
+                id: String(l.id),
+                name: String(l.name),
+                distanceKm: dist,
+                isElectricStation: Boolean(l.is_electric_station),
+              };
+            })
+            .sort((a, b) => a.distanceKm - b.distanceKm)
+            .slice(0, 4);
+
+          setLiveDestinations(computed);
+          if (computed.length > 0) {
+            setSelectedDestId(computed[0].id);
+            setTargetDistanceKm(computed[0].distanceKm);
+          }
+        }
+      } finally {
+        if (!cancelled) setLoadingLiveData(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isEv]);
+
+  const liveSocFromVehicle =
+    telemetry && telemetry.batterySoc > 0
+      ? telemetry.batterySoc
+      : vehicle.batteryLevelPercent || 0;
+  const activeSoc = customSoc !== null ? customSoc : liveSocFromVehicle;
+  const batteryCapacity =
+    telemetry && telemetry.batteryCapacityKwh > 0
+      ? telemetry.batteryCapacityKwh
+      : vehicle.batteryCapacityKwh || 0;
+  const effectiveAmbientTempC =
+    telemetry && telemetry.ambientTemperatureC > 0
+      ? telemetry.ambientTemperatureC
+      : liveAmbientTempC;
+  const selectedDest = liveDestinations.find((d) => d.id === selectedDestId);
+
+  // Memoized baseline input & local physics calculation
+  const predictionInput = useMemo<PredictionInput>(
+    () => ({
       targetDistanceKm,
       averageSpeedKmH,
       topography,
       drivingMode,
       climateLoad,
-      ambientTempC: telemetry?.ambientTemperatureC || 0,
+      ambientTempC: effectiveAmbientTempC,
       batteryCapacityKwh: batteryCapacity,
       currentSocPct: activeSoc,
+      vehicleModel: vehicle.makeModel || undefined,
+      destinationName: selectedDest?.name,
+    }),
+    [
+      targetDistanceKm,
+      averageSpeedKmH,
+      topography,
+      drivingMode,
+      climateLoad,
+      activeSoc,
+      batteryCapacity,
+      effectiveAmbientTempC,
+      vehicle.makeModel,
+      selectedDest?.name,
+    ]
+  );
+
+  const localPrediction = useMemo(
+    () => calculatePowerPrediction(predictionInput),
+    [predictionInput]
+  );
+
+  const [geminiPrediction, setGeminiPrediction] = useState<PredictionResult | null>(null);
+  const [isGeminiLoading, setIsGeminiLoading] = useState(false);
+
+  // Live Gemini 2.5 Flash prediction (debounced to avoid spamming API while stepping sliders)
+  useEffect(() => {
+    if (!isEv || !isGeminiConfigured() || batteryCapacity <= 0) {
+      setGeminiPrediction(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsGeminiLoading(true);
+      try {
+        const res = await getGeminiPowerPrediction(predictionInput, telemetry);
+        if (!cancelled) {
+          setGeminiPrediction(res);
+        }
+      } catch {
+        if (!cancelled) setGeminiPrediction(null);
+      } finally {
+        if (!cancelled) setIsGeminiLoading(false);
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
     };
-    return calculatePowerPrediction(input);
-  }, [
-    targetDistanceKm,
-    averageSpeedKmH,
-    topography,
-    drivingMode,
-    climateLoad,
-    activeSoc,
-    batteryCapacity,
-    telemetry?.ambientTemperatureC,
-  ]);
+  }, [isEv, batteryCapacity, predictionInput, telemetry]);
+
+  const prediction = geminiPrediction || localPrediction;
 
   const syncNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -90,18 +282,91 @@ export default function AiPredictionScreen() {
     }, 3500);
   };
 
-  const distancePresets = [
-    { label: "15 km", value: 15, desc: "Kigali CBD" },
-    { label: "45 km", value: 45, desc: "Bugesera" },
-    { label: "120 km", value: 120, desc: "Huye Hub" },
-    { label: "160 km", value: 160, desc: "Rubavu" },
-  ];
-
   const speedPresets = [
     { label: "40 km/h", value: 40, sub: "Urban" },
     { label: "60 km/h", value: 60, sub: "Arterial" },
     { label: "80 km/h", value: 80, sub: "Express" },
   ];
+
+  // Block EV data completely when active vehicle is non-EV
+  if (vehicleLoaded && !isEv) {
+    return (
+      <SafeAreaView
+        style={[styles.container, { backgroundColor: theme.background }]}
+        edges={["top", "bottom"]}
+      >
+        <StatusBar
+          barStyle={theme.isDark ? "light-content" : "dark-content"}
+          backgroundColor={theme.background}
+        />
+        <View style={[styles.headerRow, { borderBottomColor: theme.border }]}>
+          <TouchableOpacity
+            style={[
+              styles.backNavBtn,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+            onPress={() => router.back()}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="arrow-back" size={20} color={theme.text} />
+          </TouchableOpacity>
+          <View style={styles.headerTitleCenter}>
+            <Text style={[styles.headerMainTitle, { color: theme.text }]}>
+              Vehicle Not Supported
+            </Text>
+            <Text style={[styles.headerSubTitle, { color: theme.textSecondary }]}>
+              Electric Vehicles Only
+            </Text>
+          </View>
+          <View style={{ width: 40 }} />
+        </View>
+
+        <View
+          style={{
+            flex: 1,
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: 28,
+            gap: 12,
+          }}
+        >
+          <Ionicons name="car-outline" size={44} color={theme.textSecondary} />
+          <Text
+            style={{
+              fontSize: 18,
+              fontWeight: "700",
+              color: theme.text,
+              textAlign: "center",
+            }}
+          >
+            Standard Vehicle Active
+          </Text>
+          <Text
+            style={{
+              fontSize: 13,
+              color: theme.textSecondary,
+              textAlign: "center",
+              lineHeight: 20,
+            }}
+          >
+            Your active vehicle ({vehicle.makeModel || vehicle.plateNumber || "Non-EV"}) is not an electric vehicle. Range and battery forecasting is only shown for registered EVs.
+          </Text>
+          <TouchableOpacity
+            style={[
+              styles.pushToCarButton,
+              { backgroundColor: theme.primaryBtnBg, marginTop: 12, paddingHorizontal: 24 },
+            ]}
+            onPress={() => router.back()}
+            activeOpacity={0.85}
+          >
+            <Text style={[styles.pushToCarButtonText, { color: theme.primaryBtnText }]}>
+              Go Back
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView
@@ -194,7 +459,11 @@ export default function AiPredictionScreen() {
               >
                 <Ionicons name="sparkles" size={11} color={theme.evGreen} />
                 <Text style={[styles.aiTagBadgeText, { color: theme.text }]}>
-                  AI FORECAST
+                  {isGeminiLoading
+                    ? "GEMINI ANALYZING..."
+                    : geminiPrediction
+                    ? "GEMINI AI LIVE"
+                    : "AI FORECAST"}
                 </Text>
               </View>
               <Text style={[styles.targetDistanceTag, { color: theme.textSecondary }]}>
@@ -520,7 +789,7 @@ export default function AiPredictionScreen() {
             PREDICTION PARAMETERS
           </Text>
 
-          {/* Target Distance Selector */}
+          {/* Target Distance Selector (Live DB Destinations + Stepper) */}
           <View
             style={[
               styles.paramCard,
@@ -530,57 +799,72 @@ export default function AiPredictionScreen() {
               },
             ]}
           >
-            <Text style={[styles.paramLabel, { color: theme.text }]}>
-              Target Trip Distance
-            </Text>
-            <View style={styles.presetRow}>
-              {distancePresets.map((p) => {
-                const isSelected = targetDistanceKm === p.value;
-                return (
-                  <TouchableOpacity
-                    key={p.value}
-                    style={[
-                      styles.presetChip,
-                      {
-                        backgroundColor: isSelected
-                          ? theme.pillActiveBg
-                          : theme.surfaceMuted,
-                        borderColor: isSelected
-                          ? theme.pillActiveBg
-                          : theme.border,
-                      },
-                    ]}
-                    onPress={() => setTargetDistanceKm(p.value)}
-                    activeOpacity={0.8}
-                  >
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        {
-                          color: isSelected
-                            ? theme.pillActiveText
-                            : theme.text,
-                        },
-                      ]}
-                    >
-                      {p.label}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.presetChipSub,
-                        {
-                          color: isSelected
-                            ? theme.pillActiveText
-                            : theme.textSecondary,
-                        },
-                      ]}
-                    >
-                      {p.desc}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+              <Text style={[styles.paramLabel, { color: theme.text }]}>
+                Target Trip Distance
+              </Text>
+              <Text style={{ fontSize: 11, color: theme.textSecondary }}>
+                {vehicle.makeModel || "EV"} • {batteryCapacity > 0 ? `${batteryCapacity} kWh` : "Set kWh"}{effectiveAmbientTempC !== null ? ` • ${effectiveAmbientTempC}°C` : ""}
+              </Text>
             </View>
+            {loadingLiveData ? (
+              <View style={{ paddingVertical: 12, alignItems: "center" }}>
+                <ActivityIndicator size="small" color={theme.textSecondary} />
+              </View>
+            ) : liveDestinations.length > 0 ? (
+              <View style={styles.presetRow}>
+                {liveDestinations.map((dest) => {
+                  const isSelected = selectedDestId === dest.id && targetDistanceKm === dest.distanceKm;
+                  return (
+                    <TouchableOpacity
+                      key={dest.id}
+                      style={[
+                        styles.presetChip,
+                        {
+                          backgroundColor: isSelected
+                            ? theme.pillActiveBg
+                            : theme.surfaceMuted,
+                          borderColor: isSelected
+                            ? theme.pillActiveBg
+                            : theme.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        setSelectedDestId(dest.id);
+                        setTargetDistanceKm(dest.distanceKm);
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          {
+                            color: isSelected
+                              ? theme.pillActiveText
+                              : theme.text,
+                          },
+                        ]}
+                      >
+                        {dest.distanceKm} km
+                      </Text>
+                      <Text
+                        style={[
+                          styles.presetChipSub,
+                          {
+                            color: isSelected
+                              ? theme.pillActiveText
+                              : theme.textSecondary,
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {dest.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
 
             {/* Custom Distance Stepper */}
             <View
@@ -594,7 +878,10 @@ export default function AiPredictionScreen() {
             >
               <TouchableOpacity
                 style={[styles.stepperBtn, { backgroundColor: theme.surface }]}
-                onPress={() => setTargetDistanceKm((prev) => Math.max(5, prev - 5))}
+                onPress={() => {
+                  setSelectedDestId(null);
+                  setTargetDistanceKm((prev) => Math.max(1, prev - 5));
+                }}
                 activeOpacity={0.7}
               >
                 <Ionicons name="remove" size={16} color={theme.text} />
@@ -604,7 +891,61 @@ export default function AiPredictionScreen() {
               </Text>
               <TouchableOpacity
                 style={[styles.stepperBtn, { backgroundColor: theme.surface }]}
-                onPress={() => setTargetDistanceKm((prev) => prev + 5)}
+                onPress={() => {
+                  setSelectedDestId(null);
+                  setTargetDistanceKm((prev) => prev + 5);
+                }}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="add" size={16} color={theme.text} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Battery SoC Stepper (Synced to Vehicle DB / Telemetry) */}
+          <View
+            style={[
+              styles.paramCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Text style={[styles.paramLabel, { color: theme.text }]}>
+                Current Battery Level (SoC)
+              </Text>
+              {customSoc !== null && (
+                <TouchableOpacity onPress={() => setCustomSoc(null)}>
+                  <Text style={{ fontSize: 11, fontWeight: "600", color: theme.evGreen }}>
+                    Reset to Live ({liveSocFromVehicle}%)
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            <View
+              style={[
+                styles.stepperRow,
+                {
+                  backgroundColor: theme.surfaceMuted,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <TouchableOpacity
+                style={[styles.stepperBtn, { backgroundColor: theme.surface }]}
+                onPress={() => setCustomSoc(Math.max(5, activeSoc - 5))}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="remove" size={16} color={theme.text} />
+              </TouchableOpacity>
+              <Text style={[styles.stepperValue, { color: theme.text }]}>
+                {activeSoc}%
+              </Text>
+              <TouchableOpacity
+                style={[styles.stepperBtn, { backgroundColor: theme.surface }]}
+                onPress={() => setCustomSoc(Math.min(100, activeSoc + 5))}
                 activeOpacity={0.7}
               >
                 <Ionicons name="add" size={16} color={theme.text} />
@@ -690,8 +1031,8 @@ export default function AiPredictionScreen() {
             </Text>
             <View style={styles.presetRow}>
               {[
-                { key: "flat", label: "Flat Plateau", sub: "0% Grade" },
-                { key: "rolling_hills", label: "Kigali Hills", sub: "+3.5% Grade" },
+                { key: "flat", label: "Flat Terrain", sub: "0% Grade" },
+                { key: "rolling_hills", label: "Rolling Hills", sub: "+3.5% Grade" },
                 { key: "mountainous", label: "Mountain Pass", sub: "+7.0% Grade" },
               ].map((top) => {
                 const isSelected = topography === top.key;

@@ -2,8 +2,17 @@ require("dotenv").config();
 require("dotenv").config({ path: "./app/.env" });
 
 module.exports = ({ config }) => {
+  const geminiApiKey =
+    process.env.EXPO_PUBLIC_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    "";
+
   return {
     ...config,
+    extra: {
+      ...(config.extra ?? {}),
+      geminiApiKey,
+    },
     plugins: [
       ...(config.plugins ?? []),
       [

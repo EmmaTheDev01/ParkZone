@@ -80,7 +80,7 @@ const SETTINGS_SECTIONS: SettingSection[] = [
       {
         key: "vehicle_customizer",
         title: "Vehicle Studio & Customization",
-        subtitle: "Live 3D bodywork, paint finish, EV battery telemetry",
+        subtitle: "Live 3D bodywork, paint finish, and vehicle specs",
         icon: "car-sport-outline",
         badge: "LIVE 3D",
       },
@@ -93,7 +93,7 @@ const SETTINGS_SECTIONS: SettingSection[] = [
       {
         key: "vehicles",
         title: "Vehicles & Permits",
-        subtitle: "Linked license plates, EV tags, handicap permit numbers",
+        subtitle: "Linked license plates and parking permit numbers",
         icon: "car-outline",
       },
       {
@@ -127,7 +127,7 @@ const SETTINGS_SECTIONS: SettingSection[] = [
       {
         key: "notifications",
         title: "Notifications & Expiry Alerts",
-        subtitle: "15m warning, 5m overstay fine alert, EV done notices",
+        subtitle: "15m warning, 5m overstay fine alert, session notices",
         icon: "notifications-outline",
       },
       {
@@ -868,24 +868,39 @@ const Profile = () => {
                     {vehicle.vehicleType.toUpperCase()}
                   </Text>
                 </View>
-                <View style={[styles.specItemDivider, { backgroundColor: theme.border }]} />
-                <View style={styles.specItemCol}>
-                  <Text style={[styles.specItemLabel, { color: theme.textSecondary }]}>Plug</Text>
-                  <Text style={[styles.specItemValue, { color: theme.text }]} numberOfLines={1}>
-                    {vehicle.plugType.split(" ")[0]}
-                  </Text>
-                </View>
-                <View style={[styles.specItemDivider, { backgroundColor: theme.border }]} />
-                <View style={styles.specItemCol}>
-                  <Text style={[styles.specItemLabel, { color: theme.textSecondary }]}>
-                    {vehicle.vehicleType === "ev" ? "SoC / Range" : "Fuel Status"}
-                  </Text>
-                  <Text style={[styles.specItemValue, { color: theme.text }]} numberOfLines={1}>
-                    {vehicle.vehicleType === "ev"
-                      ? `${vehicle.batteryLevelPercent}% (${vehicle.estimatedRangeKm}km)`
-                      : "Ready"}
-                  </Text>
-                </View>
+                {vehicle.vehicleType === "ev" && (
+                  <>
+                    <View style={[styles.specItemDivider, { backgroundColor: theme.border }]} />
+                    <View style={styles.specItemCol}>
+                      <Text style={[styles.specItemLabel, { color: theme.textSecondary }]}>Plug</Text>
+                      <Text style={[styles.specItemValue, { color: theme.text }]} numberOfLines={1}>
+                        {vehicle.plugType.split(" ")[0]}
+                      </Text>
+                    </View>
+                    <View style={[styles.specItemDivider, { backgroundColor: theme.border }]} />
+                    <View style={styles.specItemCol}>
+                      <Text style={[styles.specItemLabel, { color: theme.textSecondary }]}>
+                        SoC / Range
+                      </Text>
+                      <Text style={[styles.specItemValue, { color: theme.text }]} numberOfLines={1}>
+                        {`${vehicle.batteryLevelPercent}% (${vehicle.estimatedRangeKm}km)`}
+                      </Text>
+                    </View>
+                  </>
+                )}
+                {vehicle.vehicleType !== "ev" && (
+                  <>
+                    <View style={[styles.specItemDivider, { backgroundColor: theme.border }]} />
+                    <View style={styles.specItemCol}>
+                      <Text style={[styles.specItemLabel, { color: theme.textSecondary }]}>
+                        Permit
+                      </Text>
+                      <Text style={[styles.specItemValue, { color: theme.text }]} numberOfLines={1}>
+                        {vehicle.parkingPermitType}
+                      </Text>
+                    </View>
+                  </>
+                )}
               </View>
             ) : (
               <View style={{ paddingTop: 2 }}>

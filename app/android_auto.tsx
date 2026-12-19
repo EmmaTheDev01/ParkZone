@@ -14,6 +14,7 @@ import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useTheme } from "../hooks/useTheme";
+import { useDriverVehicle } from "../hooks/useDriverVehicle";
 import {
   CarTelemetry,
   subscribeCarTelemetry,
@@ -51,6 +52,8 @@ function formatCompassHeading(heading: number): string {
 export default function AndroidAutoScreen() {
   const router = useRouter();
   const theme = useTheme();
+  const { vehicle } = useDriverVehicle();
+  const isEv = vehicle.vehicleType === "ev";
 
   const [telemetry, setTelemetry] = useState<CarTelemetry | null>(null);
 
@@ -317,7 +320,8 @@ export default function AndroidAutoScreen() {
           </View>
         </View>
 
-        {/* Battery & Charging Telemetry Section */}
+        {/* Battery & Charging Telemetry Section (EV only) */}
+        {isEv && (
         <View
           style={[
             styles.sectionCard,
@@ -471,6 +475,7 @@ export default function AndroidAutoScreen() {
             </View>
           </View>
         </View>
+        )}
 
         {/* Location & Navigation Telemetry */}
         <View
@@ -652,7 +657,8 @@ export default function AndroidAutoScreen() {
           )}
         </View>
 
-        {/* Primary Action Buttons matching App Design */}
+        {/* Primary Action Buttons matching App Design (EV only) */}
+        {isEv && (
         <View style={styles.actionButtonGroup}>
           <TouchableOpacity
             style={[
@@ -694,6 +700,7 @@ export default function AndroidAutoScreen() {
             </Text>
           </TouchableOpacity>
         </View>
+        )}
       </ScrollView>
 
       {/* Bluetooth Vehicle Scanner Modal */}

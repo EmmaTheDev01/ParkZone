@@ -146,6 +146,9 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
       opacity: 0.65;
       background: transparent !important;
     }
+    .pz-dark-tiles .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+    }
     .pz-marker-wrap {
       display: flex;
       flex-direction: column;
@@ -273,19 +276,63 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
       attributionControl: true
     }).setView([${initLat}, ${initLng}], ${initialZoom});
 
+    var tileProviders = [
+      {
+        url: "https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png",
+        options: {
+          maxZoom: 19,
+          subdomains: "abc",
+          attribution: "&copy; OpenStreetMap contributors"
+        }
+      },
+      {
+        url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        options: {
+          maxZoom: 19,
+          attribution: "&copy; Esri &copy; OpenStreetMap"
+        }
+      },
+      {
+        url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        options: {
+          maxZoom: 19,
+          attribution: "&copy; OpenStreetMap contributors"
+        }
+      }
+    ];
+    var providerIndex = 0;
+    var providerErrors = 0;
     var currentTileLayer = null;
-    function setBaseTiles(dark) {
+
+    function attachTileLayer(idx) {
       if (currentTileLayer) {
         map.removeLayer(currentTileLayer);
       }
-      var cartoUrl = dark
-        ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-        : "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png";
-      currentTileLayer = L.tileLayer(cartoUrl, {
-        maxZoom: 19,
-        subdomains: "abcd",
-        attribution: "&copy; OpenStreetMap &copy; CARTO"
-      }).addTo(map);
+      var p = tileProviders[idx] || tileProviders[0];
+      providerErrors = 0;
+      currentTileLayer = L.tileLayer(p.url, p.options);
+      currentTileLayer.on("tileerror", function() {
+        providerErrors += 1;
+        if (providerErrors >= 4 && providerIndex + 1 < tileProviders.length) {
+          providerIndex += 1;
+          attachTileLayer(providerIndex);
+        }
+      });
+      currentTileLayer.addTo(map);
+    }
+
+    function setBaseTiles(dark) {
+      var mapEl = document.getElementById("map");
+      if (mapEl) {
+        if (dark) {
+          mapEl.classList.add("pz-dark-tiles");
+        } else {
+          mapEl.classList.remove("pz-dark-tiles");
+        }
+      }
+      if (!currentTileLayer) {
+        attachTileLayer(providerIndex);
+      }
     }
 
     setBaseTiles(${isDark ? "true" : "false"});
@@ -519,7 +566,7 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
       <View style={[StyleSheet.absoluteFillObject, { backgroundColor: isDark ? "#121215" : "#F4F4F6" }]}>
         <WebView
           ref={webViewRef}
-          source={{ html }}
+          source={{ html, baseUrl: "https://parkzone.app" }}
           style={StyleSheet.absoluteFillObject}
           originWhitelist={["*"]}
           javaScriptEnabled={true}

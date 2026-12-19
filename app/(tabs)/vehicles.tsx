@@ -29,6 +29,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../hooks/useTheme";
+import { broadcastVehicleChange, mapDbRowToSpecs } from "../../hooks/useDriverVehicle";
 import { VehiclesSkeleton } from "../../components/SkeletonLoader";
 
 const Vehicles = () => {
@@ -100,6 +101,7 @@ const Vehicles = () => {
             const { data: { user } } = await supabase.auth.getUser();
             if (!user?.id) return;
             await setDefaultVehicle(user.id, v.id);
+            await broadcastVehicleChange(mapDbRowToSpecs({ ...v, is_default: true }));
             setVehicles((prev) =>
                 prev.map((item) => ({
                     ...item,
@@ -142,6 +144,7 @@ const Vehicles = () => {
             if (result.error || !result.data) {
                 Alert.alert("Registration Error", result.error || "Unable to save vehicle in database.");
             } else {
+                await broadcastVehicleChange(mapDbRowToSpecs(result.data));
                 await loadVehicles();
                 setModalVisible(false);
                 resetForm();
@@ -200,6 +203,18 @@ const Vehicles = () => {
                 return (
                     <View style={[styles.badge, { backgroundColor: theme.surfaceMuted, borderColor: theme.borderStrong, borderWidth: 1 }]}>
                         <Text style={[styles.badgeTextHandicap, { color: theme.text }]}>HANDICAP PERMIT</Text>
+                    </View>
+                );
+            case "diesel":
+                return (
+                    <View style={[styles.badge, { backgroundColor: theme.pillInactiveBg, borderColor: theme.border, borderWidth: 1 }]}>
+                        <Text style={[styles.badgeTextGas, { color: theme.textSecondary }]}>DIESEL</Text>
+                    </View>
+                );
+            case "hybrid":
+                return (
+                    <View style={[styles.badge, { backgroundColor: theme.pillInactiveBg, borderColor: theme.border, borderWidth: 1 }]}>
+                        <Text style={[styles.badgeTextGas, { color: theme.textSecondary }]}>HYBRID</Text>
                     </View>
                 );
             default:
@@ -429,6 +444,33 @@ const Vehicles = () => {
                                         ]}
                                     >
                                         Gasoline
+                                    </Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.typeButton,
+                                        {
+                                            backgroundColor:
+                                                vehicleType === "diesel" ? theme.pillActiveBg : theme.inputBg,
+                                            borderColor:
+                                                vehicleType === "diesel" ? theme.pillActiveBg : theme.border,
+                                        },
+                                    ]}
+                                    onPress={() => setVehicleType("diesel")}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.typeButtonText,
+                                            {
+                                                color:
+                                                    vehicleType === "diesel"
+                                                        ? theme.pillActiveText
+                                                        : theme.textSecondary,
+                                            },
+                                        ]}
+                                    >
+                                        Diesel
                                     </Text>
                                 </TouchableOpacity>
 

@@ -113,7 +113,11 @@ export default function VehicleCustomizer() {
     const raw = v as any;
     setPlateNumber(v.plate_number || "");
     setMakeModel(v.make_model || "");
-    setVehicleType(v.vehicle_type === "ev" ? "ev" : "gasoline");
+    setVehicleType(
+      v.vehicle_type === "ev" || v.vehicle_type === "diesel" || v.vehicle_type === "hybrid"
+        ? v.vehicle_type
+        : "gasoline"
+    );
     if (raw.body_style) {
       setBodyStyle(raw.body_style);
     }
@@ -147,7 +151,10 @@ export default function VehicleCustomizer() {
     setIsSaving(true);
     try {
       const activeColorObj = COLOR_SWATCHES.find((s) => s.id === selectedColor);
-      const parsedCap = parseFloat(batteryCapacity) || (vehicleType === "ev" ? 75 : 0);
+      const isEvSelected = vehicleType === "ev";
+      const parsedCap = isEvSelected ? (parseFloat(batteryCapacity) || 75) : 0;
+      const finalPlugType = isEvSelected ? plugType : "None";
+      const finalBatteryLevel = isEvSelected ? batteryLevel : 0;
       await updateVehicle({
         id: selectedVehicleId || undefined,
         plateNumber: plateNumber.trim().toUpperCase(),
@@ -156,10 +163,10 @@ export default function VehicleCustomizer() {
         colorVariant: selectedColor,
         colorName: activeColorObj ? activeColorObj.name : "Custom Finish",
         bodyStyle,
-        plugType,
+        plugType: finalPlugType,
         batteryCapacityKwh: parsedCap,
-        batteryLevelPercent: batteryLevel,
-        estimatedRangeKm: vehicleType === "ev" ? Math.round((batteryLevel / 100) * parsedCap * 5.2) : 0,
+        batteryLevelPercent: finalBatteryLevel,
+        estimatedRangeKm: isEvSelected ? Math.round((finalBatteryLevel / 100) * parsedCap * 5.2) : 0,
         parkingPermitType: permitType,
         driveMode,
         headlightsActive: headlightsOn,

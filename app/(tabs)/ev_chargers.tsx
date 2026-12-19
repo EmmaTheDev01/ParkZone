@@ -174,7 +174,8 @@ const EVChargers = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const router = useRouter();
-  const { vehicle: driverVehicle } = useDriverVehicle();
+  const { vehicle: driverVehicle, isLoaded: vehicleLoaded } = useDriverVehicle();
+  const isEvVehicle = driverVehicle.vehicleType === "ev";
 
   const [userCoords, setUserCoords] = useState({
     latitude: DEFAULT_REGION.latitude,
@@ -478,6 +479,60 @@ const EVChargers = () => {
       400
     );
   };
+
+  if (vehicleLoaded && !isEvVehicle) {
+    return (
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: theme.background,
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: 28,
+            gap: 12,
+          },
+        ]}
+      >
+        <Ionicons name="car-outline" size={44} color={theme.textSecondary} />
+        <Text
+          style={{
+            fontSize: 18,
+            fontWeight: "700",
+            color: theme.text,
+            textAlign: "center",
+          }}
+        >
+          Standard Vehicle Mode
+        </Text>
+        <Text
+          style={{
+            fontSize: 13,
+            color: theme.textSecondary,
+            textAlign: "center",
+            lineHeight: 20,
+          }}
+        >
+          Your active vehicle ({driverVehicle.makeModel || driverVehicle.plateNumber || "Non-EV"}) is not electric. EV charging stations are only shown for registered EVs.
+        </Text>
+        <TouchableOpacity
+          style={{
+            marginTop: 8,
+            backgroundColor: theme.primaryBtnBg,
+            paddingHorizontal: 22,
+            paddingVertical: 12,
+            borderRadius: 12,
+          }}
+          onPress={() => router.replace("/(tabs)/home")}
+          activeOpacity={0.85}
+        >
+          <Text style={{ color: theme.primaryBtnText, fontSize: 14, fontWeight: "600" }}>
+            Back to Parking
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>

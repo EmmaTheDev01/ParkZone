@@ -59,33 +59,42 @@ let isInitialized = false;
 
 export function mapDbRowToSpecs(row: any): DriverVehicleSpecs {
   if (!row) return EMPTY_VEHICLE_SPECS;
+  const explicitType = String(row.vehicle_type || "").toLowerCase().trim();
   const isEv =
-    row.vehicle_type === "ev" ||
-    row.fuel_type === "electric" ||
-    Boolean(row.battery_capacity_kwh && Number(row.battery_capacity_kwh) > 0) ||
-    Boolean(row.make_model && /\b(tesla|byd|rivian|lucid|polestar|ioniq|leaf|taycan)\b/i.test(row.make_model)) ||
-    Boolean(row.brand && /\b(tesla|byd|rivian|lucid|polestar)\b/i.test(row.brand));
+    explicitType === "ev" ||
+    (!explicitType &&
+      (row.fuel_type === "electric" ||
+        Boolean(row.battery_capacity_kwh && Number(row.battery_capacity_kwh) > 0)));
   const isHandicap =
-    row.vehicle_type === "handicap" ||
+    explicitType === "handicap" ||
     Boolean(row.handicap_permit_number && String(row.handicap_permit_number).trim().length > 0);
-  const cap = Number(row.battery_capacity_kwh) || (isEv ? 75 : 0);
-  const lvl =
-    row.battery_level_percent !== undefined && row.battery_level_percent !== null
+  const cap = isEv ? (Number(row.battery_capacity_kwh) || 75) : 0;
+  const lvl = isEv
+    ? row.battery_level_percent !== undefined && row.battery_level_percent !== null
       ? Number(row.battery_level_percent)
-      : 100;
+      : 100
+    : 0;
 
   const rawColor = (row.color || "Obsidian Black").trim();
   const rawLower = rawColor.toLowerCase();
+
+  const normalizedVehicleType: DriverVehicleSpecs["vehicleType"] = isEv
+    ? "ev"
+    : explicitType === "diesel"
+    ? "diesel"
+    : explicitType === "hybrid"
+    ? "hybrid"
+    : "gasoline";
 
   return {
     id: row.id || "",
     plateNumber: (row.plate_number || "").toUpperCase(),
     makeModel: row.make_model || [row.brand, row.model].filter(Boolean).join(" ") || "Vehicle",
-    vehicleType: isEv ? "ev" : "gasoline",
+    vehicleType: normalizedVehicleType,
     colorVariant: (rawLower as CarColorVariant) || "obsidian",
     colorName: rawColor,
     bodyStyle: row.body_style || "Sedan",
-    plugType: row.plug_type || (isEv ? "CCS2 Combo" : "None"),
+    plugType: isEv ? (row.plug_type || "CCS2 Combo") : "None",
     batteryCapacityKwh: cap,
     batteryLevelPercent: lvl,
     estimatedRangeKm: isEv ? Math.round((lvl / 100) * (cap || 75) * 5.2) : 0,
@@ -260,8 +269,15 @@ export function useDriverVehicle() {
         ? "handicap"
         : updated.vehicleType === "ev"
         ? "ev"
+        : updated.vehicleType === "diesel"
+        ? "diesel"
+        : updated.vehicleType === "hybrid"
+        ? "hybrid"
         : "gasoline";
+    const safeFallbackDbType =
+      dbVehicleType === "ev" || dbVehicleType === "handicap" ? dbVehicleType : "gasoline";
 
+    const isEvSave = dbVehicleType === "ev";
     const payload: Record<string, any> = {
       user_id: user.id,
       plate_number: rawPlate,
@@ -273,9 +289,9 @@ export function useDriverVehicle() {
       model,
       color: updated.colorVariant,
       body_style: updated.bodyStyle,
-      plug_type: updated.plugType,
-      battery_capacity_kwh: updated.batteryCapacityKwh ?? 0,
-      battery_level_percent: updated.batteryLevelPercent ?? 100,
+      plug_type: isEvSave ? (updated.plugType || "CCS2 Combo") : "None",
+      battery_capacity_kwh: isEvSave ? (updated.batteryCapacityKwh ?? 75) : 0,
+      battery_level_percent: isEvSave ? (updated.batteryLevelPercent ?? 100) : 0,
     };
 
     let data: any = null;
@@ -302,43 +318,62 @@ export function useDriverVehicle() {
       error = upsertRes.error;
     }
 
-    // Fallback if extended columns aren't in database
+    // Fallback if extended columns aren't in database or CHECK constraint only allows gasoline/ev/handicap
     if (error) {
-      const minimalPayload: Record<string, any> = {
-        user_id: user.id,
-        plate_number: rawPlate,
-        plate_hash: hashLicensePlate(rawPlate),
-        masked_plate: maskLicensePlate(rawPlate),
-        vehicle_type: dbVehicleType,
-        make_model: updated.makeModel,
-        color: updated.colorVariant,
-      };
+      const safeFullPayload = { ...payload, vehicle_type: safeFallbackDbType };
+      const retrySafe = updated.id && cachedVehicle.plateNumber === rawPlate
+        ? await supabase
+            .from("vehicles")
+            .update(safeFullPayload)
+            .eq("id", updated.id)
+            .select()
+            .single()
+        : await supabase
+            .from("vehicles")
+            .upsert(safeFullPayload, { onConflict: "user_id,plate_number" })
+            .select()
+            .single();
 
-      const retry = await supabase
-        .from("vehicles")
-        .upsert(minimalPayload, { onConflict: "user_id,plate_number" })
-        .select()
-        .single();
-
-      if (!retry.error) {
-        data = retry.data;
+      if (!retrySafe.error) {
+        data = retrySafe.data;
         error = null;
       } else {
-        const corePayload: Record<string, any> = {
+        const minimalPayload: Record<string, any> = {
           user_id: user.id,
           plate_number: rawPlate,
           plate_hash: hashLicensePlate(rawPlate),
           masked_plate: maskLicensePlate(rawPlate),
-          vehicle_type: dbVehicleType,
+          vehicle_type: safeFallbackDbType,
+          make_model: updated.makeModel,
           color: updated.colorVariant,
         };
-        const retryCore = await supabase
+
+        const retry = await supabase
           .from("vehicles")
-          .upsert(corePayload, { onConflict: "user_id,plate_number" })
+          .upsert(minimalPayload, { onConflict: "user_id,plate_number" })
           .select()
           .single();
-        data = retryCore.data;
-        error = retryCore.error;
+
+        if (!retry.error) {
+          data = retry.data;
+          error = null;
+        } else {
+          const corePayload: Record<string, any> = {
+            user_id: user.id,
+            plate_number: rawPlate,
+            plate_hash: hashLicensePlate(rawPlate),
+            masked_plate: maskLicensePlate(rawPlate),
+            vehicle_type: safeFallbackDbType,
+            color: updated.colorVariant,
+          };
+          const retryCore = await supabase
+            .from("vehicles")
+            .upsert(corePayload, { onConflict: "user_id,plate_number" })
+            .select()
+            .single();
+          data = retryCore.data;
+          error = retryCore.error;
+        }
       }
     }
 
@@ -346,7 +381,15 @@ export function useDriverVehicle() {
       throw new Error(error.message);
     }
 
-    const savedSpecs = data ? mapDbRowToSpecs(data) : updated;
+    const savedSpecs = data
+      ? {
+          ...mapDbRowToSpecs(data),
+          vehicleType:
+            updated.vehicleType === "diesel" || updated.vehicleType === "hybrid"
+              ? updated.vehicleType
+              : mapDbRowToSpecs(data).vehicleType,
+        }
+      : updated;
     await broadcastVehicleChange(savedSpecs);
   }, []);
 

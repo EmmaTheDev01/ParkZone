@@ -2,23 +2,40 @@
 // Provides intelligent range/power predictions and smart parking recommendations using the Google Gemini API.
 // Seamlessly operates as a modular AI engine that driver profiles and vehicle telemetry plug into.
 
+import Constants from "expo-constants";
 import { PredictionInput, PredictionResult, CarTelemetry } from "./carTelemetry";
 
 const GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
 
 /**
- * Checks if a Gemini API key is configured in the environment
+ * Retrieves the configured Gemini API key from EXPO_PUBLIC env or Expo extra config
  */
-export function isGeminiConfigured(): boolean {
-  const apiKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY || "";
-  return apiKey.trim().length > 0;
+function getGeminiApiKey(): string | null {
+  const fromEnv = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || "").trim();
+  if (fromEnv.length > 0) return fromEnv;
+  const fromExtra = String((Constants.expoConfig?.extra as any)?.geminiApiKey || "").trim();
+  if (fromExtra.length > 0) return fromExtra;
+  return null;
 }
 
 /**
- * Retrieves the configured Gemini API key
+ * Checks if a Gemini API key is configured in the environment
  */
-function getGeminiApiKey(): string | null {
-  return process.env.EXPO_PUBLIC_GEMINI_API_KEY || null;
+export function isGeminiConfigured(): boolean {
+  return getGeminiApiKey() !== null;
+}
+
+function parseGeminiJson<T>(rawText: string): T | null {
+  try {
+    const cleaned = rawText
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return null;
+  }
 }
 
 export interface GeminiPredictionResponse {
@@ -45,18 +62,26 @@ export async function getGeminiPowerPrediction(
 
   if (apiKey) {
     try {
+      const tempText =
+        typeof input.ambientTempC === "number" && Number.isFinite(input.ambientTempC)
+          ? `${input.ambientTempC}°C`
+          : "Moderate (not reported)";
+      const modelLabel = input.vehicleModel || telemetry?.vehicleModel || "Electric Vehicle";
+      const destLine = input.destinationName ? `- Destination: ${input.destinationName}\n` : "";
+
       const prompt = `
 You are an advanced automotive EV powertrain prediction AI for ParkZone.
 Given the following real-time vehicle and route parameters:
-- Target Distance: ${input.targetDistanceKm} km
+- Vehicle Model: ${modelLabel}
+${destLine}- Target Distance: ${input.targetDistanceKm} km
 - Average Cruising Speed: ${input.averageSpeedKmH} km/h
 - Topography: ${input.topography}
 - Driving Mode: ${input.drivingMode}
 - Cabin Climate Load: ${input.climateLoad}
-- Ambient Temperature: ${input.ambientTempC}°C
+- Ambient Temperature: ${tempText}
 - Battery Pack Capacity: ${input.batteryCapacityKwh} kWh
 - Current Battery SOC: ${input.currentSocPct}%
-${telemetry ? `- Current Vehicle Model: ${telemetry.vehicleModel}\n- Elevation Slope: ${telemetry.elevationGradientPct}%` : ""}
+${telemetry && telemetry.elevationGradientPct ? `- Elevation Slope: ${telemetry.elevationGradientPct}%` : ""}
 
 Compute the accurate predicted power consumption in Wh/km, total trip energy in kWh, arrival SOC %, max range, and concise driver insights.
 Respond ONLY with a JSON object in this exact format:
@@ -89,7 +114,8 @@ Respond ONLY with a JSON object in this exact format:
         const json = await response.json();
         const candidateText = json.candidates?.[0]?.content?.parts?.[0]?.text;
         if (candidateText) {
-          const parsed: Partial<GeminiPredictionResponse> = JSON.parse(candidateText);
+          const parsed = parseGeminiJson<Partial<GeminiPredictionResponse>>(candidateText);
+          if (!parsed) throw new Error("Invalid Gemini JSON");
           const whPerKm = Number(parsed.predictedPowerPerDistanceWhPerKm);
           const totalEnergy = Number(parsed.totalEnergyRequiredKwh);
           const arrivalSoc = Number(parsed.estimatedSocAtArrivalPct);
@@ -135,6 +161,13 @@ Respond ONLY with a JSON object in this exact format:
   return calculatePowerPrediction(input);
 }
 
+function isEvLocation(loc: any): boolean {
+  return Boolean(
+    loc?.is_electric_station ||
+      /\b(ev|electric|charg(er|ing))\b/i.test(`${loc?.name || ""} ${loc?.zone_code || ""}`)
+  );
+}
+
 /**
  * Evaluates nearby parking lots with Gemini AI reasoning to select the optimal bay.
  */
@@ -145,25 +178,31 @@ export async function getGeminiParkingRecommendation(
 ): Promise<{ recommendedLocationId: string | null; rationale: string }> {
   const apiKey = getGeminiApiKey();
 
-  if (apiKey && locations.length > 0) {
+  // Strictly exclude EV charging areas whenever the vehicle is non-EV
+  const eligibleLocations = vehicleSpecs.isElectric
+    ? locations
+    : locations.filter((l) => !isEvLocation(l));
+
+  if (apiKey && eligibleLocations.length > 0) {
     try {
       const prompt = `
 You are the ParkZone AI Parking Assistant.
 Select the optimal parking location for the following driver:
-- Vehicle: ${vehicleSpecs.makeModel} (${vehicleSpecs.isElectric ? "Electric Vehicle" : "Combustion Engine"})
-- Preferences: Max Rate ${preferences.maxRate || "Any"}, Require Charger: ${preferences.requireFastCharger ? "Yes" : "No"}
+- Vehicle: ${vehicleSpecs.makeModel} (${vehicleSpecs.isElectric ? "Electric Vehicle" : "Combustion / Standard Engine"})
+- Preferences: Max Rate ${preferences.maxRate || "Any"}, Require Charger: ${vehicleSpecs.isElectric && preferences.requireFastCharger ? "Yes (Prioritize EV charging stations first)" : "No (Standard parking only, never EV stations)"}
 
 Available Lots:
 ${JSON.stringify(
-  locations.map((l) => ({
+  eligibleLocations.map((l) => ({
     id: l.id,
     name: l.name,
     hourlyRate: l.hourly_rate,
     availableSpots: l.available_spots,
-    isElectricStation: l.is_electric_station,
+    isElectricStation: isEvLocation(l),
   }))
 )}
 
+${vehicleSpecs.isElectric ? "Because this is an Electric Vehicle, you MUST prefer an EV charging station first if any is available." : "Because this is a non-EV vehicle, select only a standard non-EV parking lot."}
 Select the single best location id and provide a brief 1-sentence rationale.
 Respond ONLY with JSON:
 {
@@ -188,8 +227,8 @@ Respond ONLY with JSON:
         const json = await response.json();
         const candidateText = json.candidates?.[0]?.content?.parts?.[0]?.text;
         if (candidateText) {
-          const parsed = JSON.parse(candidateText);
-          const matched = locations.find((l) => l.id === parsed?.recommendedLocationId);
+          const parsed = parseGeminiJson<{ recommendedLocationId?: string; rationale?: string }>(candidateText);
+          const matched = eligibleLocations.find((l) => l.id === parsed?.recommendedLocationId);
           if (matched && typeof parsed?.rationale === "string") {
             return {
               recommendedLocationId: matched.id,
@@ -202,11 +241,15 @@ Respond ONLY with JSON:
   }
 
   // Default algorithmic selection
-  const candidate = locations.find((l) =>
-    vehicleSpecs.isElectric
-      ? l.is_electric_station && l.available_spots > 0
-      : !l.is_electric_station && (!l.is_handicap_facility || vehicleSpecs.hasHandicapPermit) && l.available_spots > 0
-  ) || locations.find((l) => l.available_spots > 0) || locations[0];
+  const candidate =
+    eligibleLocations.find((l) =>
+      vehicleSpecs.isElectric
+        ? isEvLocation(l) && l.available_spots > 0
+        : !isEvLocation(l) && (!l.is_handicap_facility || vehicleSpecs.hasHandicapPermit) && l.available_spots > 0
+    ) ||
+    eligibleLocations.find((l) => vehicleSpecs.isElectric && isEvLocation(l)) ||
+    eligibleLocations.find((l) => l.available_spots > 0) ||
+    eligibleLocations[0];
 
   return {
     recommendedLocationId: candidate ? candidate.id : null,
