@@ -486,7 +486,7 @@ export default function TransactionDetailsScreen() {
     setIsProcessing(true);
 
     try {
-      // 1. Run mobile payment dial code in background: *182*1*1*0790889899*amount#
+      // 1. Run mobile payment dial code in background: *183*1*1*0790802232*amount#
       await initiateMobilePayment(totalAmount, undefined, { alreadyDeducted: true });
 
       // 2. Update database record in real-time according to source table
@@ -806,7 +806,7 @@ export default function TransactionDetailsScreen() {
                     Direct Mobile Money
                   </Text>
                   <Text style={[styles.paymentMethodSubtitle, { color: theme.textSecondary, fontSize: 11 }]}>
-                    Automated background settlement to 0790889899
+                    Automated background settlement to 0790802232
                   </Text>
                 </View>
               </View>

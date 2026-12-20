@@ -38,6 +38,7 @@ import {
   DbPaymentMethodRecord,
   EvChargerTelemetry,
   fetchAllEvStationsWithChargers,
+  fetchParkingLocations,
   fetchSpotsForLocation,
   fetchUserPaymentMethods,
   fetchWalletBalance,
@@ -54,6 +55,8 @@ import { useDriverVehicle } from "../../hooks/useDriverVehicle";
 import { HorizontalUltraRealisticCar } from "../../components/UltraRealisticCar";
 import { AerialParkingLot3D } from "../../components/AerialParkingLot3D";
 import { EvBayDetailModal } from "../../components/EvBayDetailModal";
+import { RoadRadarAlertOverlay } from "../../components/RoadRadarAlertOverlay";
+import { RadarDetection } from "../services/roadRadar";
 import { BayGridSkeleton, EvStationsCarouselSkeleton } from "../../components/SkeletonLoader";
 import {
   ChargerBayDetails,
@@ -120,6 +123,11 @@ export interface StationItem {
   tariff: string;
   image?: string;
   chargers: EvChargerTelemetry[];
+  hourlyRate?: number;
+  availableSpots?: number;
+  totalSpots?: number;
+  zoneCode?: string;
+  isParkingLot?: boolean;
 }
 
 export interface ParkingLotSpot {
@@ -135,9 +143,11 @@ type LayoutMode = "grid" | "map" | "list";
 const StationCardThumbnail = ({
   imageUrl,
   theme,
+  isParkingLot = false,
 }: {
   imageUrl?: string;
   theme: any;
+  isParkingLot?: boolean;
 }) => {
   const [hasError, setHasError] = useState(false);
   const showImage = Boolean(imageUrl && imageUrl.trim().length > 0 && !hasError);
@@ -156,7 +166,11 @@ const StationCardThumbnail = ({
         },
       ]}
     >
-      <MaterialCommunityIcons name="ev-station" size={30} color={theme.evGreen} />
+      {isParkingLot ? (
+        <Ionicons name="car-outline" size={30} color={theme.textSecondary} />
+      ) : (
+        <MaterialCommunityIcons name="ev-station" size={30} color={theme.evGreen} />
+      )}
       {showImage && (
         <Image
           source={{ uri: imageUrl }}
@@ -189,6 +203,16 @@ const EVChargers = () => {
   const [bookmarked, setBookmarked] = useState<Record<string, boolean>>({});
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("map");
   const [selectedStation, setSelectedStation] = useState<StationItem | null>(null);
+  const [radarDetections, setRadarDetections] = useState<RadarDetection[]>([]);
+  const [radarArmed, setRadarArmed] = useState(false);
+
+  const handleRadarDetectionsChange = useCallback(
+    (detections: RadarDetection[], armed: boolean) => {
+      setRadarDetections(detections);
+      setRadarArmed(armed);
+    },
+    []
+  );
   const [activeRouteCoords, setActiveRouteCoords] = useState<LatLng[]>([]);
   const [activeRouteDistanceKm, setActiveRouteDistanceKm] = useState<number>(0);
   const [activeRouteDurationMin, setActiveRouteDurationMin] = useState<number>(0);
@@ -349,19 +373,59 @@ const EVChargers = () => {
   const loadChargers = useCallback(async () => {
     setLoading(true);
     try {
-      const dbStations = await fetchAllEvStationsWithChargers();
-      const withDistances: StationItem[] = dbStations.map((st) => {
-        const km = haversineKm(
-          userCoords.latitude,
-          userCoords.longitude,
-          st.latitude,
-          st.longitude
+      let withDistances: StationItem[] = [];
+
+      if (isEvVehicle) {
+        const dbStations = await fetchAllEvStationsWithChargers();
+        withDistances = dbStations.map((st) => {
+          const km = haversineKm(
+            userCoords.latitude,
+            userCoords.longitude,
+            st.latitude,
+            st.longitude
+          );
+          return {
+            ...st,
+            distance: `${km.toFixed(1)} km`,
+            isParkingLot: false,
+          };
+        });
+      } else {
+        const allLots = await fetchParkingLocations();
+        const nonEvLots = allLots.filter(
+          (loc) =>
+            !loc.is_electric_station &&
+            !/\b(ev|electric|charg(er|ing))\b/i.test(`${loc.name || ""} ${loc.zone_code || ""}`)
         );
-        return {
-          ...st,
-          distance: `${km.toFixed(1)} km`,
-        };
-      });
+        withDistances = nonEvLots
+          .filter((loc) =>
+            isValidMapCoordinate({ latitude: loc.latitude, longitude: loc.longitude })
+          )
+          .map((loc) => {
+            const lat = Number(loc.latitude);
+            const lng = Number(loc.longitude);
+            const km = haversineKm(userCoords.latitude, userCoords.longitude, lat, lng);
+            const rate = Number(loc.hourly_rate) || 300;
+            return {
+              id: loc.id,
+              name: loc.name,
+              address: loc.address || loc.city || "Kigali",
+              distance: `${km.toFixed(1)} km`,
+              latitude: lat,
+              longitude: lng,
+              tariff: `${rate} RWF/h`,
+              image: loc.image_url || undefined,
+              chargers: [],
+              hourlyRate: rate,
+              availableSpots: Number(loc.available_spots ?? 0),
+              totalSpots: Number(loc.total_spots ?? 0),
+              zoneCode: loc.zone_code || undefined,
+              isParkingLot: true,
+            };
+          })
+          .sort((a, b) => parseFloat(a.distance) - parseFloat(b.distance));
+      }
+
       setStations(withDistances);
       setSelectedStation((prev) => {
         if (prev && withDistances.some((s) => s.id === prev.id)) {
@@ -376,7 +440,7 @@ const EVChargers = () => {
     } finally {
       setLoading(false);
     }
-  }, [userCoords.latitude, userCoords.longitude]);
+  }, [userCoords.latitude, userCoords.longitude, isEvVehicle]);
 
   useEffect(() => {
     loadChargers();
@@ -412,11 +476,16 @@ const EVChargers = () => {
   };
 
   const filteredStations = stations.filter((st) => {
+    const q = searchQuery.toLowerCase().trim();
     const matchesSearch =
-      st.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      st.address.toLowerCase().includes(searchQuery.toLowerCase());
+      !q ||
+      st.name.toLowerCase().includes(q) ||
+      st.address.toLowerCase().includes(q) ||
+      (st.zoneCode || "").toLowerCase().includes(q);
 
     if (!matchesSearch) return false;
+
+    if (!isEvVehicle) return true;
 
     if (activeCategory === "fast") {
       return st.chargers.some((c) => c.max_output_kw >= 50);
@@ -480,74 +549,40 @@ const EVChargers = () => {
     );
   };
 
-  if (vehicleLoaded && !isEvVehicle) {
-    return (
-      <View
-        style={[
-          styles.container,
-          {
-            backgroundColor: theme.background,
-            alignItems: "center",
-            justifyContent: "center",
-            paddingHorizontal: 28,
-            gap: 12,
-          },
-        ]}
-      >
-        <Ionicons name="car-outline" size={44} color={theme.textSecondary} />
-        <Text
-          style={{
-            fontSize: 18,
-            fontWeight: "700",
-            color: theme.text,
-            textAlign: "center",
-          }}
-        >
-          Standard Vehicle Mode
-        </Text>
-        <Text
-          style={{
-            fontSize: 13,
-            color: theme.textSecondary,
-            textAlign: "center",
-            lineHeight: 20,
-          }}
-        >
-          Your active vehicle ({driverVehicle.makeModel || driverVehicle.plateNumber || "Non-EV"}) is not electric. EV charging stations are only shown for registered EVs.
-        </Text>
-        <TouchableOpacity
-          style={{
-            marginTop: 8,
-            backgroundColor: theme.primaryBtnBg,
-            paddingHorizontal: 22,
-            paddingVertical: 12,
-            borderRadius: 12,
-          }}
-          onPress={() => router.replace("/(tabs)/home")}
-          activeOpacity={0.85}
-        >
-          <Text style={{ color: theme.primaryBtnText, fontSize: 14, fontWeight: "600" }}>
-            Back to Parking
-          </Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
-
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       {/* Edge-to-Edge Map: Full Screen with rate bubbles, route polyline, and user radar */}
       <View style={StyleSheet.absoluteFillObject}>
         {Platform.OS !== "ios" || !IosMapView ? (() => {
-          const mapMarkers: FreeOsmMarkerItem[] = filteredStations
-            .filter((st) => isValidMapCoordinate({ latitude: st.latitude, longitude: st.longitude }))
-            .map((st) => ({
-              id: st.id,
-              latitude: Number(st.latitude),
-              longitude: Number(st.longitude),
-              kind: "ev_pin",
-              isSelected: selectedStation?.id === st.id,
-            }));
+          const mapMarkers: FreeOsmMarkerItem[] = [
+            ...filteredStations
+              .filter((st) => isValidMapCoordinate({ latitude: st.latitude, longitude: st.longitude }))
+              .map((st): FreeOsmMarkerItem => ({
+                id: st.id,
+                latitude: Number(st.latitude),
+                longitude: Number(st.longitude),
+                label: isEvVehicle ? undefined : `${st.hourlyRate || 300} RWF`,
+                kind: isEvVehicle ? "ev_pin" : "parking",
+                isSelected: selectedStation?.id === st.id,
+              })),
+            ...(radarArmed
+              ? radarDetections
+                  .filter((d) => isValidMapCoordinate({ latitude: d.latitude, longitude: d.longitude }))
+                  .slice(0, 15)
+                  .map((d): FreeOsmMarkerItem => ({
+                    id: d.id,
+                    latitude: d.latitude,
+                    longitude: d.longitude,
+                    label: d.speedLimitKmH ? `${d.speedLimitKmH}` : undefined,
+                    kind:
+                      d.type === "speed_camera"
+                        ? "radar_camera"
+                        : d.type === "police"
+                        ? "radar_police"
+                        : "radar_sign",
+                  }))
+              : []),
+          ];
 
           const validRouteCoords = selectedStation ? sanitizePolylineCoords(activeRouteCoords) : [];
           const distLabel = selectedStation && validRouteCoords.length >= 2
@@ -567,7 +602,7 @@ const EVChargers = () => {
               userCoordinate={userCoords}
               markers={mapMarkers}
               routeCoords={validRouteCoords}
-              routeColor={theme.evGreen}
+              routeColor={isEvVehicle ? theme.evGreen : (theme.isDark ? "#FFFFFF" : "#09090B")}
               routeMidpointLabel={distLabel}
               showOriginDest={Boolean(selectedStation && validRouteCoords.length >= 2)}
               destCoordinate={
@@ -739,11 +774,19 @@ const EVChargers = () => {
                           },
                         ]}
                       >
-                        <MaterialCommunityIcons
-                          name="ev-station"
-                          size={17}
-                          color={isSelected ? (theme.isDark ? "#09090B" : "#FFFFFF") : theme.evGreen}
-                        />
+                        {isEvVehicle ? (
+                          <MaterialCommunityIcons
+                            name="ev-station"
+                            size={17}
+                            color={isSelected ? (theme.isDark ? "#09090B" : "#FFFFFF") : theme.evGreen}
+                          />
+                        ) : (
+                          <Ionicons
+                            name="car-outline"
+                            size={17}
+                            color={isSelected ? (theme.isDark ? "#09090B" : "#FFFFFF") : theme.text}
+                          />
+                        )}
                       </View>
                       <View
                         style={[
@@ -757,6 +800,49 @@ const EVChargers = () => {
                   </IosMarker>
                 );
               })}
+
+            {radarArmed &&
+              radarDetections
+                .filter((d) => isValidMapCoordinate({ latitude: d.latitude, longitude: d.longitude }))
+                .slice(0, 15)
+                .map((d) => (
+                  <IosMarker
+                    key={d.id}
+                    coordinate={{ latitude: d.latitude, longitude: d.longitude }}
+                    anchor={{ x: 0.5, y: 0.5 }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 3,
+                        backgroundColor: "#FFFFFF",
+                        paddingHorizontal: 7,
+                        paddingVertical: 4,
+                        borderRadius: 14,
+                        borderWidth: 1.5,
+                        borderColor: "#09090B",
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={
+                          d.type === "speed_camera"
+                            ? "cctv"
+                            : d.type === "police"
+                            ? "police-badge-outline"
+                            : "alert-outline"
+                        }
+                        size={13}
+                        color="#09090B"
+                      />
+                      {d.speedLimitKmH ? (
+                        <Text style={{ color: "#09090B", fontSize: 10, fontWeight: "800" }}>
+                          {d.speedLimitKmH}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </IosMarker>
+                ))}
           </IosMapView>
         )}
       </View>
@@ -792,7 +878,7 @@ const EVChargers = () => {
           <Ionicons name="location-outline" size={18} color={theme.text} />
           <TextInput
             style={[styles.topSearchCapsuleInput, { color: theme.text }]}
-            placeholder="Search EV charging stations..."
+            placeholder={isEvVehicle ? "Search EV charging stations..." : "Search parking locations..."}
             placeholderTextColor={theme.textMuted}
             value={searchQuery}
             onChangeText={setSearchQuery}
@@ -816,6 +902,23 @@ const EVChargers = () => {
         </View>
       </View>
 
+      {/* Live Road Radar, Speed Camera, Police Comms & Traffic Sign Overlay */}
+      <View
+        style={{
+          position: "absolute",
+          top: (insets.top > 0 ? insets.top + 6 : Platform.OS === "ios" ? 48 : 16) + 56,
+          left: 0,
+          right: 0,
+          zIndex: 25,
+        }}
+        pointerEvents="box-none"
+      >
+        <RoadRadarAlertOverlay
+          variant="map"
+          onDetectionsChange={handleRadarDetectionsChange}
+        />
+      </View>
+
       {/* Bottom Section: Nearby Station header + Horizontal Carousel */}
       <View
         style={[
@@ -826,7 +929,7 @@ const EVChargers = () => {
         ]}
       >
         <Text style={[styles.nearbySectionTitle, { color: theme.text }]}>
-          Nearby Station
+          {isEvVehicle ? "Nearby Station" : "Nearby Parking"}
         </Text>
 
         {loading ? (
@@ -843,16 +946,20 @@ const EVChargers = () => {
               alignItems: "center",
             }}
           >
-            <MaterialCommunityIcons name="ev-station" size={26} color={theme.textSecondary} />
+            {isEvVehicle ? (
+              <MaterialCommunityIcons name="ev-station" size={26} color={theme.textSecondary} />
+            ) : (
+              <Ionicons name="car-outline" size={26} color={theme.textSecondary} />
+            )}
             <Text style={{ fontSize: 14, fontWeight: "600", color: theme.text, marginTop: 6 }}>
               {searchQuery.trim().length > 0
-                ? `No EV stations matching "${searchQuery}"`
-                : "No EV stations available in this category"}
+                ? `No ${isEvVehicle ? "EV stations" : "parking locations"} matching "${searchQuery}"`
+                : `No ${isEvVehicle ? "EV stations" : "parking locations"} available`}
             </Text>
             <Text style={{ fontSize: 11, color: theme.textSecondary, marginTop: 2, textAlign: "center" }}>
               {searchQuery.trim().length > 0
-                ? "Try searching by another area or station name in Kigali."
-                : "Try switching category filter to view all charging stations."}
+                ? "Try searching by another area or parking name."
+                : "Pull down or recenter map to view nearby locations."}
             </Text>
           </View>
         ) : (
@@ -884,73 +991,154 @@ const EVChargers = () => {
                 activeOpacity={0.88}
               >
                 {/* Station Thumbnail Image with robust fallback */}
-                <StationCardThumbnail imageUrl={item.image} theme={theme} />
+                <StationCardThumbnail
+                  imageUrl={item.image}
+                  theme={theme}
+                  isParkingLot={!isEvVehicle}
+                />
 
                 {/* Right Info Column */}
                 <View style={styles.nearbyInfoCol}>
                   <Text style={[styles.nearbyTitleText, { color: theme.text }]} numberOfLines={1}>
                     {item.name}
                   </Text>
-
-                  <View style={styles.nearbyMetricsRow}>
-                    <View style={styles.metricItemCol}>
-                      <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
-                        Distance
-                      </Text>
-                      <Text style={[styles.metricValText, { color: theme.text }]} numberOfLines={1}>
-                        {item.distance || "-"}
-                      </Text>
-                    </View>
-
-                    <View style={styles.metricItemCol}>
-                      <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
-                        Power
-                      </Text>
-                      <Text style={[styles.metricValText, { color: theme.evGreen }]}>
-                        {item.chargers[0]?.max_output_kw || 0} kW
-                      </Text>
-                    </View>
-
-                    <View style={styles.metricItemCol}>
-                      <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
-                        Tariff
-                      </Text>
-                      <Text style={[styles.metricValText, { color: theme.evGreen }]} numberOfLines={1}>
-                        {item.tariff || "250 RWF/kWh"}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Realtime API & Hardware Working Status Badge */}
-                  <View style={styles.cardHardwareStatusRow}>
-                    <View
-                      style={[
-                        styles.hardwareStatusDot,
-                        {
-                          backgroundColor: item.chargers.some((c) => c.operational_status === "faulted")
-                            ? theme.danger
-                            : theme.evGreen,
-                        },
-                      ]}
-                    />
+                  {!isEvVehicle && Boolean(item.address) && (
                     <Text
-                      style={[
-                        styles.hardwareStatusText,
-                        {
-                          color: item.chargers.some((c) => c.operational_status === "faulted")
-                            ? theme.danger
-                            : theme.evGreen,
-                        },
-                      ]}
+                      style={{ fontSize: 11, color: theme.textSecondary, marginTop: -2, marginBottom: 4 }}
                       numberOfLines={1}
                     >
-                      {item.chargers.some(c => c.operational_status === "faulted")
-                        ? "Faulted (Offline)"
-                        : item.chargers.length > 0
-                        ? `Working • ${item.chargers[0]?.api_provider || "OCPP 2.0.1"}`
-                        : "Station Active"}
+                      {item.address}
                     </Text>
-                  </View>
+                  )}
+
+                  {isEvVehicle ? (
+                    <>
+                      <View style={styles.nearbyMetricsRow}>
+                        <View style={styles.metricItemCol}>
+                          <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
+                            Distance
+                          </Text>
+                          <Text style={[styles.metricValText, { color: theme.text }]} numberOfLines={1}>
+                            {item.distance || "-"}
+                          </Text>
+                        </View>
+
+                        <View style={styles.metricItemCol}>
+                          <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
+                            Power
+                          </Text>
+                          <Text style={[styles.metricValText, { color: theme.evGreen }]}>
+                            {item.chargers[0]?.max_output_kw || 0} kW
+                          </Text>
+                        </View>
+
+                        <View style={styles.metricItemCol}>
+                          <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
+                            Tariff
+                          </Text>
+                          <Text style={[styles.metricValText, { color: theme.evGreen }]} numberOfLines={1}>
+                            {item.tariff || "250 RWF/kWh"}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* Realtime API & Hardware Working Status Badge */}
+                      <View style={styles.cardHardwareStatusRow}>
+                        <View
+                          style={[
+                            styles.hardwareStatusDot,
+                            {
+                              backgroundColor: item.chargers.some((c) => c.operational_status === "faulted")
+                                ? theme.danger
+                                : theme.evGreen,
+                            },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.hardwareStatusText,
+                            {
+                              color: item.chargers.some((c) => c.operational_status === "faulted")
+                                ? theme.danger
+                                : theme.evGreen,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.chargers.some(c => c.operational_status === "faulted")
+                            ? "Faulted (Offline)"
+                            : item.chargers.length > 0
+                            ? `Working • ${item.chargers[0]?.api_provider || "OCPP 2.0.1"}`
+                            : "Station Active"}
+                        </Text>
+                      </View>
+                    </>
+                  ) : (
+                    <>
+                      <View style={styles.nearbyMetricsRow}>
+                        <View style={styles.metricItemCol}>
+                          <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
+                            Distance
+                          </Text>
+                          <Text style={[styles.metricValText, { color: theme.text }]} numberOfLines={1}>
+                            {item.distance || "-"}
+                          </Text>
+                        </View>
+
+                        <View style={styles.metricItemCol}>
+                          <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
+                            Rate
+                          </Text>
+                          <Text style={[styles.metricValText, { color: theme.text }]} numberOfLines={1}>
+                            {item.hourlyRate || 300} RWF/h
+                          </Text>
+                        </View>
+
+                        <View style={styles.metricItemCol}>
+                          <Text style={[styles.metricLabelText, { color: theme.textSecondary }]}>
+                            Free Bays
+                          </Text>
+                          <Text
+                            style={[
+                              styles.metricValText,
+                              { color: (item.availableSpots || 0) > 0 ? theme.evGreen : theme.danger },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.totalSpots
+                              ? `${item.availableSpots ?? 0}/${item.totalSpots}`
+                              : `${item.availableSpots ?? 0} free`}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.cardHardwareStatusRow}>
+                        <View
+                          style={[
+                            styles.hardwareStatusDot,
+                            {
+                              backgroundColor:
+                                (item.availableSpots || 0) > 0 ? theme.evGreen : theme.danger,
+                            },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.hardwareStatusText,
+                            {
+                              color:
+                                (item.availableSpots || 0) > 0 ? theme.evGreen : theme.danger,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {(item.availableSpots || 0) > 0
+                            ? `${item.zoneCode ? `${item.zoneCode} • ` : ""}${item.availableSpots} spots open${isSelected && activeRouteDurationMin > 0 ? ` • ${activeRouteDurationMin} min` : ""}`
+                            : "Lot Full"}
+                        </Text>
+                      </View>
+                    </>
+                  )}
 
                   {/* Black Pill Button: Map Direction */}
                   <TouchableOpacity
@@ -1012,11 +1200,13 @@ const EVChargers = () => {
               <View style={{ flex: 1, marginRight: 12 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <Text style={[styles.sheetStationTitle, { color: theme.text }]} numberOfLines={1}>
-                    {sliceAreaName(sheetStation?.name || "EV Charging Station", 22)}
+                    {sliceAreaName(sheetStation?.name || (isEvVehicle ? "EV Charging Station" : "Parking Location"), 22)}
                   </Text>
                   <View style={[styles.liveFeedBadge, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
                     <View style={[styles.liveDot, { backgroundColor: theme.evGreen }]} />
-                    <Text style={[styles.liveFeedText, { color: theme.evGreen }]}>LIVE OCPP</Text>
+                    <Text style={[styles.liveFeedText, { color: theme.evGreen }]}>
+                      {isEvVehicle ? "LIVE OCPP" : "LIVE BAYS"}
+                    </Text>
                   </View>
                 </View>
                 <Text style={[styles.sheetStationAddress, { color: theme.textSecondary }]} numberOfLines={1}>
@@ -1524,7 +1714,7 @@ const EVChargers = () => {
                     </View>
                     <Text style={{ fontSize: 11, color: theme.textSecondary, lineHeight: 16 }}>
                       • <Text style={{ fontWeight: "600", color: theme.text }}>9,000 RWF</Text> session charging fee{"\n"}
-                      • <Text style={{ fontWeight: "500", color: theme.textSecondary }}>Mobile Money (0790889899)</Text>{"\n"}
+                      • <Text style={{ fontWeight: "500", color: theme.textSecondary }}>Mobile Money (0790802232)</Text>{"\n"}
                       • <Text style={{ fontWeight: "500", color: theme.text }}>0 RWF</Text> parking fee for active EV charging
                     </Text>
                   </View>
@@ -1538,7 +1728,7 @@ const EVChargers = () => {
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                         <Ionicons name="phone-portrait-outline" size={20} color={theme.text} />
                         <Text style={[styles.confirmPaymentText, { color: theme.text }]}>
-                          Mobile Payment (0790889899)
+                          Mobile Payment (0790802232)
                         </Text>
                       </View>
                     </View>

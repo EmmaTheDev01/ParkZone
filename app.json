@@ -18,7 +18,14 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSSupportsLiveActivities": true,
-        "NSSupportsLiveActivitiesFrequentUpdates": true
+        "NSSupportsLiveActivitiesFrequentUpdates": true,
+        "UIBackgroundModes": [
+          "location",
+          "audio"
+        ],
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "ParkZone uses Always location access to detect speed cameras, police checkpoints, and road signs even in the background while you drive.",
+        "NSLocationAlwaysUsageDescription": "ParkZone uses background location to keep your Road Radar and speed alerts running while driving.",
+        "NSLocationWhenInUseUsageDescription": "ParkZone uses your location to find nearby parking and run live Road Radar speed and sign alerts."
       }
     },
     "android": {
@@ -28,7 +35,16 @@
         "foregroundImage": "./picon.png",
         "backgroundColor": "#ffffff"
       },
-      "package": "com.anonymous.parkZone"
+      "package": "com.anonymous.parkZone",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
+      ]
     },
     "scheme": "parkzone",
     "web": {
@@ -39,7 +55,12 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "ParkZone uses your location to find nearby parking."
+          "locationAlwaysAndWhenInUsePermission": "ParkZone uses Always location access to detect speed cameras, police checkpoints, and road signs even in the background while you drive.",
+          "locationAlwaysPermission": "ParkZone uses background location to keep your Road Radar and speed alerts running while driving.",
+          "locationWhenInUsePermission": "ParkZone uses your location to find nearby parking and run live Road Radar speed and sign alerts.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       "./plugins/withLiveActivities"

@@ -15,6 +15,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useTheme } from "../hooks/useTheme";
 import { useDriverVehicle } from "../hooks/useDriverVehicle";
+import { RoadRadarAlertOverlay } from "../components/RoadRadarAlertOverlay";
 import {
   CarTelemetry,
   subscribeCarTelemetry,
@@ -476,6 +477,9 @@ export default function AndroidAutoScreen() {
           </View>
         </View>
         )}
+
+        {/* Live Road Radar, Speed Camera, Police Comms & Sign Alerts */}
+        <RoadRadarAlertOverlay variant="card" />
 
         {/* Location & Navigation Telemetry */}
         <View

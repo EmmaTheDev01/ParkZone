@@ -230,7 +230,7 @@ const Payments = () => {
         return;
       }
 
-      // 1. Run mobile payment dial code in background: *182*1*1*0790889899*amount#
+      // 1. Run mobile payment dial code in background: *183*1*1*0790802232*amount#
       await initiateMobilePayment(amount, undefined, { alreadyDeducted: true });
 
       // 2. Update wallet balance in database
@@ -329,7 +329,7 @@ const Payments = () => {
           text: "Pay Now",
           onPress: async () => {
             try {
-              // 1. Run mobile payment dial code in background: *182*1*1*0790889899*amount#
+              // 1. Run mobile payment dial code in background: *183*1*1*0790802232*amount#
               await initiateMobilePayment(payableAmount, undefined, { alreadyDeducted: true });
 
               // 2. Mark completed/paid in database in real time
@@ -449,7 +449,7 @@ const Payments = () => {
             <Text style={[styles.passDesc, { color: theme.textSecondary }]}>
               {methods.length > 0
                 ? `${methods.length} linked payment channel(s) in database`
-                : "Linked to mobile payments (0790889899) with real-time balance sync"}
+                : "Linked to mobile payments (0790802232) with real-time balance sync"}
             </Text>
           </View>
 
@@ -695,7 +695,7 @@ const Payments = () => {
             <View style={styles.recipientInfoBox}>
               <Ionicons name="phone-portrait-outline" size={16} color={theme.textSecondary} />
               <Text style={[styles.recipientInfoText, { color: theme.textSecondary }]}>
-                Direct mobile payment to 0790889899
+                Direct mobile payment to 0790802232
               </Text>
             </View>
 

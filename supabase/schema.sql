@@ -290,6 +290,10 @@ CREATE POLICY "Public/Authenticated users can view parking spaces"
     ON public.parking_spaces FOR SELECT
     USING (true);
 
+GRANT SELECT ON public.parking_spaces TO anon, authenticated;
+GRANT UPDATE ON public.parking_spaces TO authenticated;
+GRANT SELECT ON public.parking_spots TO anon, authenticated;
+
 -- ------------------------------------------------------------------------------
 -- 6. ACTIVE EV CHARGING TELEMETRY (OCPP 2.0.1 & Hardware API Ready)
 -- Live power output (kW & Watts), Voltage, Amperage, and operational status.
@@ -522,6 +526,8 @@ DROP POLICY IF EXISTS "Users update own tickets" ON public.parking_tickets;
 CREATE POLICY "Users update own tickets"
     ON public.parking_tickets FOR UPDATE
     USING (auth.uid() = user_id OR user_id IS NULL OR auth.role() = 'authenticated');
+
+GRANT SELECT, INSERT, UPDATE ON public.parking_tickets TO anon, authenticated;
 
 -- ------------------------------------------------------------------------------
 -- 8. PARKING FINES & OVERDUE FLAGS (Zero-Contact Citation Table)

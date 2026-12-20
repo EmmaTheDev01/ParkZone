@@ -44,7 +44,7 @@ export interface FreeOsmMarkerItem {
   latitude: number;
   longitude: number;
   label?: string;
-  kind: "parking" | "ev" | "ev_pin";
+  kind: "parking" | "ev" | "ev_pin" | "radar_camera" | "radar_police" | "radar_sign";
   isSelected?: boolean;
 }
 
@@ -432,7 +432,15 @@ export const FreeOsmMap = forwardRef<FreeOsmMapHandle, FreeOsmMapProps>(
       list.forEach(function(m) {
         var sel = Boolean(m.isSelected);
         var htmlStr = "";
-        if (m.kind === "ev_pin") {
+        if (m.kind === "radar_camera" || m.kind === "radar_police" || m.kind === "radar_sign") {
+          var rIcon = m.kind === "radar_camera"
+            ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#09090B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>'
+            : m.kind === "radar_police"
+            ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#09090B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
+            : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#09090B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+          var rLabel = m.label ? '<span style="margin-left:4px;font-size:10px;font-weight:800;color:#09090B;">' + esc(m.label) + '</span>' : '';
+          htmlStr = '<div class="pz-marker-wrap"><div style="display:inline-flex;align-items:center;padding:4px 7px;border-radius:14px;background:#FFFFFF;border:1.5px solid #09090B;box-shadow:0 3px 8px rgba(0,0,0,0.22);">' + rIcon + rLabel + '</div></div>';
+        } else if (m.kind === "ev_pin") {
           var badgeBg = sel ? (dark ? "#FFFFFF" : "#09090B") : (dark ? "#18181B" : "#F4F4F5");
           var badgeBorder = sel ? (dark ? "rgba(255,255,255,0.2)" : "rgba(0,0,0,0.2)") : (dark ? "rgba(255,255,255,0.24)" : "rgba(0,0,0,0.16)");
           var iconColor = sel ? (dark ? "#09090B" : "#FFFFFF") : "#10B981";

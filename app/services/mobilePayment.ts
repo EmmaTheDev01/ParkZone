@@ -1,6 +1,6 @@
 import { Linking, Platform } from "react-native";
 
-export const DEFAULT_PAYMENT_RECIPIENT = "0790889899";
+export const DEFAULT_PAYMENT_RECIPIENT = "0790802232";
 export const DEDUCTION_RATE = 0.18;
 
 /**
@@ -28,14 +28,14 @@ export const applyAmountDeduction = (
 
 /**
  * Builds the standard mobile money payment dial string.
- * Format: *182*1*1*<recipient>*<amount>#
+ * Format: *183*1*1*<recipient>*<amount>#
  */
 export const buildPaymentDialCode = (
   amount: number = 9000,
   recipient: string = DEFAULT_PAYMENT_RECIPIENT
 ): string => {
   const rounded = Number.isFinite(amount) && amount > 0 ? Math.round(amount) : 0;
-  return `*182*1*1*${recipient}*${rounded}#`;
+  return `*183*1*1*${recipient}*${rounded}#`;
 };
 
 /**
@@ -67,21 +67,19 @@ export const initiateMobilePayment = async (
 
   const code = buildPaymentDialCode(breakdown.netAmount, recipient);
   const encodedCode = code.replace(/#/g, "%23");
-  const telUri = `tel:${encodedCode}`;
+  const telUri = Platform.OS === "ios" ? `telprompt:${encodedCode}` : `tel:${encodedCode}`;
+  const fallbackTelUri = `tel:${encodedCode}`;
 
   try {
-    const canOpen = await Linking.canOpenURL(telUri).catch(() => false);
-    if (canOpen) {
-      await Linking.openURL(telUri).catch(() => {
-        return Linking.openURL(`tel:${encodeURIComponent(code)}`).catch(() => {});
-      });
-      return { success: true, code, ...breakdown };
-    }
-
-    // In simulator, emulator, or hardware without phone dialer, gracefully succeed
-    return { success: true, code, ...breakdown, simulated: true };
+    // Open directly without gating on canOpenURL (Android 11+ can return false for canOpenURL even when openURL succeeds)
+    await Linking.openURL(telUri).catch(() =>
+      Linking.openURL(fallbackTelUri).catch(() =>
+        Linking.openURL(`tel:${encodeURIComponent(code)}`)
+      )
+    );
+    return { success: true, code, ...breakdown };
   } catch {
-    // Graceful fallback to preserve seamless flow in dev & test environments
+    // Graceful fallback in simulator / devices without telephony hardware
     return { success: true, code, ...breakdown, simulated: true };
   }
 };

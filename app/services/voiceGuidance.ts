@@ -1,7 +1,83 @@
 import * as Speech from "expo-speech";
+import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const VOICE_MUTED_STORAGE_KEY = "@parkzone_voice_guidance_muted";
+
+const NOVELTY_VOICE_PATTERN =
+  /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|ralph|fred|junior|kathy|princess|eloquence|espeak)\b/i;
+
+const PREFERRED_NATURAL_PATTERN =
+  /\b(siri|ava|zoe|samantha|nicky|allison|evan|nathan|tom|daniel|karen|moira|tessa|serena|martha)\b|(en-us-x-(tpf|sfg|iob|tpc|iom|tpd)|en-gb-x-(gba|gbb|gbc|rjs))/i;
+
+let cachedNaturalVoiceId: string | null | undefined = undefined;
+let voiceLookupPromise: Promise<string | null> | null = null;
+
+/**
+ * Selects the highest-quality natural English voice available on iOS or Android
+ * (Siri / Enhanced / Premium on iOS; Google Neural/Network on Android).
+ */
+export async function getBestNaturalVoiceId(): Promise<string | null> {
+  if (cachedNaturalVoiceId !== undefined) return cachedNaturalVoiceId;
+  if (voiceLookupPromise) return voiceLookupPromise;
+
+  voiceLookupPromise = (async () => {
+    try {
+      const voices = await Speech.getAvailableVoicesAsync();
+      if (!Array.isArray(voices) || voices.length === 0) {
+        cachedNaturalVoiceId = null;
+        return null;
+      }
+
+      const englishVoices = voices.filter((v) =>
+        /^en[-_]/i.test(v.language || "")
+      );
+      if (englishVoices.length === 0) {
+        cachedNaturalVoiceId = null;
+        return null;
+      }
+
+      let bestVoice: Speech.Voice | null = null;
+      let bestScore = -999;
+
+      for (const v of englishVoices) {
+        const id = (v.identifier || "").toLowerCase();
+        const name = (v.name || "").toLowerCase();
+        const combined = `${name} ${id}`;
+        let score = 0;
+
+        if (NOVELTY_VOICE_PATTERN.test(combined)) score -= 200;
+        if (id.includes("compact")) score -= 35;
+
+        if (String(v.quality || "").toLowerCase() === "enhanced") score += 100;
+        if (id.includes("premium") || id.includes("enhanced") || id.includes("neural")) {
+          score += 90;
+        }
+        if (id.includes("siri")) score += 85;
+        if (id.includes("network")) score += 65;
+        if (PREFERRED_NATURAL_PATTERN.test(combined)) score += 45;
+
+        if (/^en[-_]us$/i.test(v.language || "")) score += 20;
+        else if (/^en[-_]gb$/i.test(v.language || "")) score += 12;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestVoice = v;
+        }
+      }
+
+      cachedNaturalVoiceId = bestVoice?.identifier || null;
+      return cachedNaturalVoiceId;
+    } catch {
+      cachedNaturalVoiceId = null;
+      return null;
+    } finally {
+      voiceLookupPromise = null;
+    }
+  })();
+
+  return voiceLookupPromise;
+}
 
 class VoiceGuidanceService {
   private isMuted: boolean = false;
@@ -60,18 +136,21 @@ class VoiceGuidanceService {
   public speak(text: string, priority: "normal" | "high" = "normal") {
     if (!text) return;
 
-    this.initPromise.then(() => {
+    this.initPromise.then(async () => {
       if (this.isMuted) return;
       try {
         if (priority === "high" || !this.isSpeaking) {
-          Speech.stop();
+          await Speech.stop();
         }
 
+        const voiceId = await getBestNaturalVoiceId();
         this.isSpeaking = true;
         Speech.speak(text, {
           language: "en-US",
-          pitch: 1.05,
-          rate: 0.98,
+          voice: voiceId || undefined,
+          pitch: 1.0,
+          rate: 0.96,
+          ...(Platform.OS === "ios" ? { useApplicationAudioSession: false } : {}),
           onDone: () => {
             this.isSpeaking = false;
           },

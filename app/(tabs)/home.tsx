@@ -27,6 +27,7 @@ import {
 } from "../../components/FreeOsmMap";
 import { MAP_STYLE_LIGHT, MAP_STYLE_DARK } from "../../constants/mapStyles";
 import { getGeminiParkingRecommendation } from "../services/geminiAiService";
+import { RoadRadarAlertOverlay } from "../../components/RoadRadarAlertOverlay";
 
 const RNMaps = Platform.OS === "ios" ? require("react-native-maps") : null;
 const IosMapView = RNMaps?.default;
@@ -3592,6 +3593,9 @@ export default function Home() {
             </View>
             )}
 
+            {/* ROAD RADAR & SIGN DETECTOR CARD (All Drivers: EV & Non-EV) */}
+            <RoadRadarAlertOverlay variant="card" />
+
             {/* RECENT PARKING SECTION (Matches middle screen in user screenshot) */}
             <View style={styles.recentSectionHeader}>
               <Text style={[styles.recentSectionTitle, { color: theme.text }]}>Recent parking</Text>
@@ -4891,7 +4895,7 @@ export default function Home() {
                             <Ionicons name={isEvChargingSession ? "phone-portrait-outline" : "wallet-outline"} size={18} color={theme.text} />
                             <Text style={[styles.paymentMethodText, { color: theme.text }]}>
                               {isEvChargingSession
-                                ? "MTN MoMo (0790889899)"
+                                ? "MTN MoMo (0790802232)"
                                 : paymentMethods[0]
                                 ? `${paymentMethods[0].provider_name} • ${paymentMethods[0].masked_identifier}`
                                 : `ParkZone Wallet (${ParkingBalance} RWF)`}

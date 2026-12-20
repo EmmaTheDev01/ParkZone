@@ -3,7 +3,6 @@ import { Platform, View, Text, TouchableOpacity } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../hooks/useTheme";
-import { useDriverVehicle } from "../../hooks/useDriverVehicle";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
 
 function FloatingCompactTabBar({
@@ -13,8 +12,6 @@ function FloatingCompactTabBar({
 }: BottomTabBarProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { vehicle } = useDriverVehicle();
-  const isEv = vehicle.vehicleType === "ev";
 
   const currentRoute = state.routes[state.index];
   const currentOptions = descriptors[currentRoute.key]?.options;
@@ -27,10 +24,9 @@ function FloatingCompactTabBar({
     return null;
   }
 
-  // Filter only visible navigation tabs (exclude routes with href: null and hide EV Map for non-EV vehicles)
+  // Filter only visible navigation tabs (exclude routes with href: null)
   const visibleRoutes = state.routes.filter((route) => {
     const opts = descriptors[route.key]?.options as any;
-    if (route.name === "ev_chargers" && !isEv) return false;
     return (
       opts?.href !== null && opts?.tabBarItemStyle?.display !== "none"
     );
@@ -144,7 +140,7 @@ function FloatingCompactTabBar({
             label = "Home";
           } else if (route.name === "ev_chargers") {
             iconName = isFocused ? "map" : "map-outline";
-            label = "EV Map";
+            label = "Map";
           } else if (route.name === "activities") {
             iconName = isFocused ? "time" : "time-outline";
             label = "History";
@@ -203,7 +199,7 @@ const TabsLayout = () => {
       <Tabs.Screen
         name="ev_chargers"
         options={{
-          title: "EV Map",
+          title: "Map",
           tabBarStyle: { display: "none" },
         }}
       />
