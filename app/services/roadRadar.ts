@@ -2,6 +2,7 @@
 // Supports foreground + Always/Background GPS speed tracking (expo-location + expo-task-manager),
 // OpenStreetMap Overpass API (zero API key), persisted driver reports, and radar simulation.
 
+import { Platform } from "react-native";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -441,9 +442,9 @@ function processLocationFix(loc: Location.LocationObject) {
   }
 }
 
-// Register background GPS task so radar & speed detection continue when app is backgrounded
+// Register background GPS task (used on iOS; Android runs standard foreground GPS only)
 try {
-  if (!TaskManager.isTaskDefined(RADAR_BG_LOCATION_TASK)) {
+  if (Platform.OS === "ios" && !TaskManager.isTaskDefined(RADAR_BG_LOCATION_TASK)) {
     TaskManager.defineTask(RADAR_BG_LOCATION_TASK, async ({ data, error }: any) => {
       if (error || !data) return;
       const locations = data.locations as Location.LocationObject[] | undefined;
@@ -528,38 +529,42 @@ export async function startRoadRadar(): Promise<boolean> {
       })
       .catch(() => {});
 
-    // 4. Non-blocking Always / Background location upgrade (never blocks arming in foreground/Expo Go)
-    (async () => {
-      try {
-        const bg = await Location.requestBackgroundPermissionsAsync();
-        const bgGranted = bg.status === "granted";
-        state.backgroundEnabled = bgGranted;
-        emit();
+    // 4. On iOS only, non-blocking Always / Background location upgrade.
+    // Android uses standard foreground GPS (ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION)
+    // to comply with Google Play location permissions requirements.
+    if (Platform.OS === "ios") {
+      (async () => {
+        try {
+          const bg = await Location.requestBackgroundPermissionsAsync();
+          const bgGranted = bg.status === "granted";
+          state.backgroundEnabled = bgGranted;
+          emit();
 
-        if (bgGranted && state.isArmed) {
-          const alreadyStarted = await Location.hasStartedLocationUpdatesAsync(
-            RADAR_BG_LOCATION_TASK
-          );
-          if (!alreadyStarted) {
-            await Location.startLocationUpdatesAsync(RADAR_BG_LOCATION_TASK, {
-              accuracy: Location.Accuracy.High,
-              timeInterval: 1500,
-              distanceInterval: 2,
-              showsBackgroundLocationIndicator: true,
-              pausesUpdatesAutomatically: false,
-              foregroundService: {
-                notificationTitle: "ParkZone Road Radar Active",
-                notificationBody:
-                  "Monitoring live speed, cameras, police checkpoints, and road signs.",
-                notificationColor: "#09090B",
-              },
-            });
+          if (bgGranted && state.isArmed) {
+            const alreadyStarted = await Location.hasStartedLocationUpdatesAsync(
+              RADAR_BG_LOCATION_TASK
+            );
+            if (!alreadyStarted) {
+              await Location.startLocationUpdatesAsync(RADAR_BG_LOCATION_TASK, {
+                accuracy: Location.Accuracy.High,
+                timeInterval: 1500,
+                distanceInterval: 2,
+                showsBackgroundLocationIndicator: true,
+                pausesUpdatesAutomatically: false,
+                foregroundService: {
+                  notificationTitle: "ParkZone Road Radar Active",
+                  notificationBody:
+                    "Monitoring live speed, cameras, police checkpoints, and road signs.",
+                  notificationColor: "#09090B",
+                },
+              });
+            }
           }
+        } catch {
+          // Background task unavailable in Expo Go; foreground radar stays armed & active
         }
-      } catch {
-        // Background task unavailable in Expo Go; foreground radar stays armed & active
-      }
-    })();
+      })();
+    }
 
     return true;
   } catch (err: any) {
@@ -577,13 +582,15 @@ export async function stopRoadRadar(): Promise<void> {
     locationSub.remove();
     locationSub = null;
   }
-  try {
-    const started = await Location.hasStartedLocationUpdatesAsync(RADAR_BG_LOCATION_TASK);
-    if (started) {
-      await Location.stopLocationUpdatesAsync(RADAR_BG_LOCATION_TASK);
+  if (Platform.OS === "ios") {
+    try {
+      const started = await Location.hasStartedLocationUpdatesAsync(RADAR_BG_LOCATION_TASK);
+      if (started) {
+        await Location.stopLocationUpdatesAsync(RADAR_BG_LOCATION_TASK);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   state = {
     ...state,
